@@ -11,15 +11,29 @@ import { runPipeline } from "./orchestrator.ts";
 import { DEFAULT_PAPER_ID, INK_COLORS, PAPER_PRESETS, paperPreset, resolvePaper } from "./palette.ts";
 import { insertImage, moveElement, replaceElement, setPaper } from "./project.ts";
 import { SAMPLE_SCRIPT } from "./sample.ts";
-import { cameraAt } from "./timing.ts";
+import { applySpeechCues, cameraAt } from "./timing.ts";
 import type { VectorElement } from "./types.ts";
 
 const TINY_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-describe("文案切句", () => {
-  it("按句号和换行切开，逗号留在同一句", () => {
+describe("文案切成弹幕", () => {
+  it("短分句收成一口气，空行仍是另一段", () => {
     expect(splitScript("先写下来，再去做。\n\n然后休息。")).toEqual(["先写下来，再去做。", "然后休息。"]);
+  });
+
+  it("逗号连成的长句拆成几条弹幕，不把整句一次放下", () => {
+    expect(
+      splitScript("每个月固定的还款摆在那里，普通上班的工资，很难填上这个窟窿，只能靠着跑车一点点凑钱还贷，被这份责任绑在路上。"),
+    ).toEqual([
+      "每个月固定的还款摆在那里，",
+      "普通上班的工资，很难填上这个窟窿，",
+      "只能靠着跑车一点点凑钱还贷，",
+      "被这份责任绑在路上。",
+    ]);
+    expect(
+      splitScript("一个网约车司机的一生，从刚入行眼里有光，到慢慢熬到身体不舒服，最后磨掉当初那股劲头。"),
+    ).toEqual(["一个网约车司机的一生，", "从刚入行眼里有光，", "到慢慢熬到身体不舒服，", "最后磨掉当初那股劲头。"]);
   });
 });
 
@@ -32,7 +46,7 @@ describe("本地流水线", () => {
     expect(project.beats.length).toBeGreaterThan(5);
     expect(project.cameraGroups.length).toBeGreaterThan(1);
     expect(project.cameraGroups.some((group) => group.beatIds.length >= 2)).toBe(true);
-    expect(project.beats.every((beat) => isOneSentence(beat.text))).toBe(true);
+    expect(project.beats.every((beat) => contentLength(beat.text) <= 18)).toBe(true);
     expect(project.beats.every((beat) => beat.elements.every((element) => element.kind !== "text"))).toBe(true);
     expect(project.beats.some((beat) => beat.elements.length === 0)).toBe(true);
     expect(project.beats.some((beat) => beat.elements.some((element) => element.reveal === "draw" && element.paths.length > 0))).toBe(true);
@@ -203,12 +217,15 @@ describe("文章原文", () => {
       ],
     });
     expect(project.script).toBe(ARTICLE_SCRIPT);
-    expect(project.script.includes("窟窿")).toBe(true);
-    expect(project.script.includes("好歹")).toBe(true);
-    expect(project.script.includes("窟隆")).toBe(false);
-    expect(project.script.includes("好歰")).toBe(false);
+    expect(project.script.includes("车贷")).toBe(false);
     expect(captionsMatchScript(project.script, project.beats)).toBe(true);
-    expect(project.beats.every((beat) => isOneSentence(beat.text))).toBe(true);
+    expect(project.beats.every((beat) => contentLength(beat.text) <= 18)).toBe(true);
+    expect(project.beats.map((beat) => beat.text)).toEqual(expect.arrayContaining([
+      "一个网约车司机的一生，",
+      "从刚入行眼里有光，",
+      "到慢慢熬到身体不舒服，",
+      "最后磨掉当初那股劲头。",
+    ]));
     expect(project.beats.every((beat) => beat.elements.every((element) => element.kind !== "text"))).toBe(true);
     expect(project.paperId).toBe("rough");
     expect(project.title).toBe(ARTICLE_TITLE);
@@ -226,13 +243,11 @@ describe("文章原文", () => {
     const group = project.cameraGroups.find((item) => item.id === figureBeat?.cameraGroupId);
     expect(group && group.beatIds.length).toBeGreaterThan(1);
     const passage = (group?.beatIds ?? []).map((id) => project.beats.find((beat) => beat.id === id)?.text ?? "");
-    expect(passage.some((text) => text.includes("一头扎进来"))).toBe(true);
+    expect(passage.some((text) => text.includes("眼里有光"))).toBe(true);
     expect(passage.every((text) => project.script.includes(text))).toBe(true);
-
-    const daily = project.beats.find((beat) => beat.text === "能日结。");
-    expect(daily?.elements).toEqual([]);
-    const closing = project.cameraGroups.find((item) => item.beatIds.includes(daily?.id ?? ""));
-    expect(closing && closing.beatIds.length).toBeGreaterThan(1);
+    const opening = project.cameraGroups[0];
+    expect(opening && opening.beatIds.length).toBeGreaterThan(1);
+    expect(opening?.id).not.toBe(figureBeat?.cameraGroupId);
 
     const duringImage = image ? penPhase(project, (image.drawStartMs + image.drawEndMs) / 2) : null;
     expect(duringImage?.mode === "draw" && duringImage.elementId === image?.id).toBe(false);
@@ -365,30 +380,61 @@ describe("素材库", () => {
   });
 });
 
+describe("口播时间", () => {
+  it("同一段的短句共用镜头，画面跟着口播走", async () => {
+    const project = await runPipeline(ARTICLE_SCRIPT, { llm: null });
+    const cues = project.beats.map((_, index) => ({ startMs: 400 + index * 1800, endMs: 400 + index * 1800 + 1600 }));
+    const end = applySpeechCues(project.beats, project.cameraGroups, cues);
+    expect(end).toBe(cues[cues.length - 1]?.endMs);
+    const grouped = project.cameraGroups.find((group) => group.beatIds.length > 1);
+    const beats = (grouped?.beatIds ?? []).map((id) => project.beats.find((beat) => beat.id === id));
+    expect(beats[0] && beats[1]).toBeTruthy();
+    expect(beats[1]?.cameraStartMs).toBe(beats[1]?.drawStartMs);
+    expect(project.durationMs).toBeGreaterThan(0);
+  });
+});
+
 describe("示例项目", () => {
-  it("仓库里的文章项目保持原文、糙纸和飞入的引用图", () => {
+  it("仓库里的预览是大约 30 秒的口播，原文和那张图都在", () => {
     const saved = JSON.parse(savedProjectText) as {
       script: string;
       title: string;
       paperId: string;
       source: string;
-      beats: Array<{ text: string; elements: Array<{ kind: string; reveal?: string; paths: string[]; imageSrc?: string; anchor?: { phrase: string } }> }>;
-      cameraGroups: Array<{ beatIds: string[] }>;
+      durationMs: number;
+      narration?: { src: string; durationMs: number };
+      beats: Array<{ text: string; cameraGroupId: string; drawStartMs: number; elements: Array<{ kind: string; reveal?: string; paths: string[]; imageSrc?: string; drawStartMs?: number; anchor?: { phrase: string } }> }>;
+      cameraGroups: Array<{ id: string; beatIds: string[] }>;
     };
     expect(saved.script).toBe(ARTICLE_SCRIPT);
     expect(saved.title).toBe(ARTICLE_TITLE);
     expect(saved.paperId).toBe("rough");
     expect(saved.source).toBe(ARTICLE_SOURCE);
+    expect(saved.durationMs).toBeGreaterThan(22_000);
+    expect(saved.durationMs).toBeLessThan(42_000);
+    expect(saved.narration?.src.startsWith("data:audio/mpeg;base64,")).toBe(true);
+    expect(saved.narration?.durationMs).toBe(saved.durationMs);
+    expect(saved.beats.map((beat) => beat.text)).toEqual(expect.arrayContaining([
+      "一个网约车司机的一生，",
+      "从刚入行眼里有光，",
+      "最后磨掉当初那股劲头。",
+    ]));
     expect(saved.beats.every((beat) => beat.elements.every((element) => element.kind !== "text"))).toBe(true);
-    const image = saved.beats.flatMap((beat) => beat.elements).find((element) => element.kind === "image");
+    const imageBeat = saved.beats.find((beat) => beat.text.includes("那张图"));
+    const image = imageBeat?.elements.find((element) => element.kind === "image");
     expect(image?.reveal).toBe("fly");
     expect(image?.paths).toEqual([]);
     expect(image?.anchor?.phrase).toBe("那张图");
-    expect(image?.imageSrc?.startsWith("data:image/jpeg;base64,")).toBe(true);
+    expect(image?.drawStartMs ?? 0).toBeGreaterThanOrEqual(imageBeat?.drawStartMs ?? 0);
     const bytes = decodeBase64(image?.imageSrc?.split(",")[1] ?? "");
     expect(bytes[0]).toBe(0xff);
     expect(bytes[1]).toBe(0xd8);
-    expect(saved.cameraGroups.some((group) => group.beatIds.length >= 2)).toBe(true);
+    const audio = decodeBase64(saved.narration?.src.split(",")[1] ?? "");
+    const audioHeader = String.fromCharCode(audio[0] ?? 0, audio[1] ?? 0, audio[2] ?? 0);
+    expect(audioHeader === "ID3" || audio[0] === 0xff).toBe(true);
+    expect(audio.length).toBeGreaterThan(10_000);
+    const figureGroup = saved.cameraGroups.find((group) => group.id === imageBeat?.cameraGroupId);
+    expect(figureGroup && figureGroup.beatIds.length).toBeGreaterThan(1);
   });
 });
 
@@ -399,10 +445,13 @@ function decodeBase64(data: string): Uint8Array {
   return bytes;
 }
 
-function isOneSentence(text: string): boolean {
-  const enders = text.match(/[。！？!?；;]/gu) ?? [];
-  if (enders.length === 0) return true;
-  return enders.length === 1 && /[。！？!?；;]$/u.test(text);
+function contentLength(text: string): number {
+  let count = 0;
+  for (const char of text) {
+    if (/[\s，、；;。！？!?：:（）()「」『』“”‘’…—-]/u.test(char)) continue;
+    count += 1;
+  }
+  return count;
 }
 
 function elementsInGroup(project: Awaited<ReturnType<typeof runPipeline>>, groupId: string): VectorElement[] {

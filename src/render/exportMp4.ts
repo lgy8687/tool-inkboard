@@ -84,6 +84,7 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
 
   let audio: InstanceType<typeof AudioBufferSource> | null = null;
   let audioContext: AudioContext | null = null;
+  let voiced = false;
   if (audioCodec && typeof AudioContext !== "undefined") {
     try {
       audioContext = new AudioContext({ sampleRate: 48_000 });
@@ -103,6 +104,17 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
   if (!audio) {
     packetAudio = new EncodedAudioPacketSource("aac");
     output.addAudioTrack(packetAudio);
+  }
+
+  let decoded: AudioBuffer | null = null;
+  if (audio && audioContext && project.narration?.src) {
+    try {
+      const bytes = await fetch(project.narration.src).then((response) => response.arrayBuffer());
+      decoded = await audioContext.decodeAudioData(bytes);
+      voiced = decoded.duration > 0.2;
+    } catch {
+      decoded = null;
+    }
   }
 
   output.setMetadataTags({ title: project.title });
@@ -150,6 +162,7 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
       const covered = (frame + 1) / fps;
       if (audio && audioContext && audioSeconds + 0.05 < covered) {
         const buffer = audioContext.createBuffer(2, sampleRate, sampleRate);
+        if (decoded) copyNarration(buffer, decoded, audioSeconds);
         await audio.add(buffer);
         audioSeconds += 1;
       }
@@ -162,6 +175,7 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
     if (audio && audioContext) {
       while (audioSeconds + 0.05 < duration) {
         const buffer = audioContext.createBuffer(2, sampleRate, sampleRate);
+        if (decoded) copyNarration(buffer, decoded, audioSeconds);
         await audio.add(buffer);
         audioSeconds += 1;
       }
@@ -176,9 +190,11 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
   const buffer = output.target.buffer;
   if (!buffer) throw new Error("导出没有产生文件。");
   const hasAudio = Boolean(audio || packetAudio);
-  const note = hasAudio
-    ? "已写入 H.264 视频和一条静音 AAC。台词烧在画面下方，方便静音观看。"
-    : "已写入 H.264 视频，但没能加上 AAC。可以用本机 ffmpeg 补一条静音音轨。";
+  const note = !hasAudio
+    ? "已写入 H.264 视频，但没能加上 AAC。可以用本机 ffmpeg 补一条音轨。"
+    : voiced
+      ? "已写入 H.264 和口播 AAC。字幕按短句烧在画面下方。"
+      : "已写入 H.264 视频和一条静音 AAC。台词烧在画面下方，方便静音观看。";
   return {
     blob: new Blob([buffer], { type: "video/mp4" }),
     hasAudio,
@@ -186,4 +202,16 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
     height,
     note,
   };
+}
+
+function copyNarration(target: AudioBuffer, source: AudioBuffer, offsetSeconds: number): void {
+  const start = Math.max(0, Math.round(offsetSeconds * source.sampleRate));
+  for (let channel = 0; channel < target.numberOfChannels; channel += 1) {
+    const output = target.getChannelData(channel);
+    const input = source.getChannelData(Math.min(channel, source.numberOfChannels - 1));
+    if (!input) continue;
+    for (let index = 0; index < output.length; index += 1) {
+      output[index] = input[start + index] ?? 0;
+    }
+  }
 }

@@ -80,6 +80,60 @@ export function applyTiming(beats: Beat[], groups: CameraGroup[]): number {
   return time + TAIL_MS;
 }
 
+export interface SpeechCue {
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * 用口播时间重排字幕和笔画。
+ * 同一场景里的下一条弹幕不推镜头；换段才在下一段开口前轻轻平移。
+ */
+export function applySpeechCues(beats: Beat[], groups: CameraGroup[], cues: SpeechCue[]): number {
+  if (cues.length !== beats.length) {
+    throw new Error(`口播 ${cues.length} 段，字幕 ${beats.length} 条。`);
+  }
+  const panMs = 420;
+  for (let index = 0; index < beats.length; index += 1) {
+    const beat = beats[index];
+    const cue = cues[index];
+    if (!beat || !cue) continue;
+    const previous = index > 0 ? beats[index - 1] : undefined;
+    const entered = !previous || previous.cameraGroupId !== beat.cameraGroupId;
+    beat.drawStartMs = cue.startMs;
+    beat.drawEndMs = cue.endMs;
+    beat.pauseMs = 0;
+    if (!previous) beat.cameraStartMs = Math.max(0, cue.startMs - 160);
+    else if (entered) beat.cameraStartMs = Math.max(previous.drawStartMs, cue.startMs - panMs);
+    else beat.cameraStartMs = cue.startMs;
+  }
+
+  let previousStrokeEnd = -1_000_000;
+  for (const group of groups) {
+    const sceneBeats = group.beatIds
+      .map((id) => beats.find((beat) => beat.id === id))
+      .filter((beat): beat is Beat => Boolean(beat));
+    const sceneEnd = sceneBeats.reduce((max, beat) => Math.max(max, beat.drawEndMs), 0);
+    for (const beat of sceneBeats) {
+      const speak = Math.max(1, beat.drawEndMs - beat.drawStartMs);
+      const ordered = [...beat.elements].sort((a, b) => cueFraction(beat, a) - cueFraction(beat, b));
+      for (const element of ordered) {
+        let start = beat.drawStartMs + Math.round(cueFraction(beat, element) * speak * 0.92);
+        if (isStroke(element) && start < previousStrokeEnd + 120) start = previousStrokeEnd + 120;
+        const room = Math.max(280, sceneEnd - start);
+        const duration = Math.min(revealDuration(element), room);
+        element.drawStartMs = start;
+        element.drawEndMs = start + duration;
+        if (isStroke(element)) previousStrokeEnd = element.drawEndMs;
+      }
+    }
+  }
+
+  applyCameraNudges(beats, groups);
+  const last = cues[cues.length - 1]?.endMs ?? 0;
+  return last;
+}
+
 /** 同一镜头里后进来的元素，只把景别轻轻拉开，不另起一张。 */
 export function applyCameraNudges(beats: Beat[], groups: CameraGroup[]): void {
   for (const group of groups) {

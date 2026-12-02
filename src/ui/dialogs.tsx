@@ -56,7 +56,7 @@ function ScriptForm({
         <DialogHeader>
           <DialogTitle>导入文案</DialogTitle>
           <DialogDescription>
-            原文会原样保留。字幕按句切，连续的句子收成同一个镜头。不会改写台词，也不会在纸上自动写标题。
+            原文会原样保留。底部字幕按一口气的短句切，同一段停在同一个镜头里。不会改写台词，也不会在纸上自动写标题。
           </DialogDescription>
         </DialogHeader>
         <Textarea value={text} onChange={(event) => setText(event.target.value)} aria-label="文案" />
@@ -261,7 +261,7 @@ export function ExportDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>导出 MP4</DialogTitle>
-          <DialogDescription>默认 16:9、H.264 + AAC。白板线条用大约 1.7 Mbps，方便发到公众号。</DialogDescription>
+          <DialogDescription>默认 16:9、H.264。有口播就写入这条声音，否则是静音 AAC。</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <Label>尺寸</Label>
