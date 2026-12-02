@@ -9,7 +9,7 @@ import { penPhase } from "./pen.ts";
 import { planFromModelOrLocal, scenesFromModel } from "./planner.ts";
 import { runPipeline } from "./orchestrator.ts";
 import { DEFAULT_PAPER_ID, INK_COLORS, PAPER_PRESETS, paperPreset, resolvePaper } from "./palette.ts";
-import { insertImage, moveElement, replaceElement, setPaper } from "./project.ts";
+import { addStroke, insertImage, moveElement, replaceElement, setPaper } from "./project.ts";
 import { SAMPLE_SCRIPT } from "./sample.ts";
 import { applySpeechCues, cameraAt } from "./timing.ts";
 import type { VectorElement } from "./types.ts";
@@ -248,6 +248,10 @@ describe("文章原文", () => {
     const opening = project.cameraGroups[0];
     expect(opening && opening.beatIds.length).toBeGreaterThan(1);
     expect(opening?.id).not.toBe(figureBeat?.cameraGroupId);
+    const attached = project.beats.flatMap((beat) => beat.elements.map((element) => element.assetId));
+    expect(attached).toContain("car");
+    expect(attached).toContain("question");
+    expect(figureBeat?.elements.filter((element) => element.kind !== "image")).toEqual([]);
 
     const duringImage = image ? penPhase(project, (image.drawStartMs + image.drawEndMs) / 2) : null;
     expect(duringImage?.mode === "draw" && duringImage.elementId === image?.id).toBe(false);
@@ -355,6 +359,35 @@ describe("模型请求", () => {
 });
 
 describe("素材库", () => {
+  it("日常笔画够用，旧项目点过的 id 还在", () => {
+    const pictorial = LIBRARY.filter((asset) => asset.kind !== "text");
+    expect(pictorial.length).toBeGreaterThanOrEqual(300);
+    for (const id of ["car", "question", "coin", "home", "mic"]) {
+      expect(getAsset(id)?.paths.length).toBeGreaterThan(0);
+    }
+    for (const category of ["人物与家庭", "表情", "工作", "金钱", "交通与汽车", "住宅", "饮食", "时间", "通讯", "教育", "健康", "自然与天气", "城市与场所", "科技", "购物", "文件与合同", "箭头与符号"]) {
+      expect(LIBRARY.some((asset) => asset.category === category)).toBe(true);
+    }
+  });
+
+  it("别名能挂上新笔画，手动加进去也不改原文", async () => {
+    const project = await runPipeline("出门前先拿上钱包。", { llm: null });
+    expect(project.script).toBe("出门前先拿上钱包。");
+    expect(project.beats.flatMap((beat) => beat.elements.map((element) => element.assetId))).toContain("lc-wallet");
+    const beat = project.beats[0];
+    expect(beat).toBeTruthy();
+    if (!beat) return;
+    const spoken = {
+      ...project,
+      narration: { src: "data:audio/mpeg;base64,QQ==", durationMs: project.durationMs },
+    };
+    const next = addStroke(spoken, beat.id, "lc-file-text", "el_added_contract");
+    expect(next.script).toBe(project.script);
+    expect(next.durationMs).toBe(project.durationMs);
+    expect(next.cameraGroups).toHaveLength(project.cameraGroups.length);
+    expect(next.beats[0]?.elements.some((element) => element.id === "el_added_contract" && element.assetId === "lc-file-text")).toBe(true);
+  });
+
   it("每个图形都有可描边的路径，且 id 不重复", () => {
     const ids = new Set<string>();
     for (const asset of LIBRARY) {

@@ -1,14 +1,25 @@
 # 素材与许可
 
-播放用的图都在 `src/assets/library.ts`。项目 JSON 只保存已经选中的路径和颜色，没有数据库，也没有在线素材服务。
+播放用的图由 `src/assets/library.ts` 里的原创简笔，和 `src/assets/strokes.ts` 里转好的轮廓组成。项目 JSON 只保存已经选中的路径和颜色，没有数据库，也没有在线素材服务。
 
 ## 原创简笔
 
-库里的路径是为本项目画的，可以随这个仓库使用和修改。
+`library.ts` 前半的路径是为本项目画的，可以随这个仓库使用和修改。
 
-其中包括后来补上的交通、建筑、书和日常物品，以及绿色的打勾、红色的打叉。这些笔画沿用原来的简笔：少而完整的路径，描边出现，不是填色图片。
+其中包括交通、建筑、书和日常物品，以及绿色的打勾、红色的打叉。这些笔画是少而完整的路径，描边出现，不是填色图片。旧项目里的 `car`、`question`、`coin`、`home`、`mic` 这些 id 都还在。
 
 没有从 VideoScribe、Sparkol 或别的商业白板素材库里抓取、临摹图标。
+
+## Lucide 轮廓
+
+日常笔画来自 [Lucide](https://github.com/lucide-icons/lucide) 1.86.0（`lucide-static`）。许可是 ISC；下面 LICENSE 里点名的、源自 Feather 的那一部分是 MIT。两份许可都允许商用和修改。全文在 [vendor/lucide/LICENSE](vendor/lucide/LICENSE)。用到的源 SVG 在 `vendor/lucide/icons/`。
+
+做了这些改动，没有照搬界面：
+
+- 只收了能在白板上认出来的日常图形。git、菜单、代码、浏览器这类界面符号没有收。
+- 路径收进 100×100 的画框，描边粗细跟原创简笔一致，这样笔还能顺着画。
+- 中文名、分类和搜索别名是本仓库加的。
+- 重新生成：`python3 scripts/build-stroke-pack.py`（或 `npm run strokes`）。需要本机先有 Lucide 的 SVG 才能重跑；已经转好的路径在仓库里。
 
 纸纹是绘制时按纸张预设现算的纤维，不是一张外部纹理图。默认纸是糙纸（`#e3cfaa`），另外有宣纸、牛皮纸、浅灰和米白。
 
@@ -24,7 +35,7 @@
 
 下面这些有比较清楚的许可，或者站点自己这么声称。笔触对不上这块白板，或者源文件和许可对不上，所以没有收进库里，日常名词改由上面的原创简笔来画。
 
-- [Lucide](https://github.com/lucide-icons/lucide)（ISC）、[Tabler Icons](https://github.com/tabler/tabler-icons)（MIT）、Heroicons（MIT）、Phosphor（MIT）：几何界面线标，不是手绘白板。
+- [Tabler Icons](https://github.com/tabler/tabler-icons)（MIT）、Heroicons（MIT）、Phosphor（MIT）：另一套几何线标。为了笔触一致，这次只用了 Lucide，没有混进来。
 - [sketchyicons](https://github.com/Fantomiald/sketchyicons)：代码是 MIT，几何来自 Lucide（ISC），只是在界面图标上加了抖动。
 - [Oreo Doodle Icons](https://github.com/oreo-design/doodle-icons) 免费的大约 200 个（MIT，Copyright (c) 2026 Nicole Tang）：是可以描边的手绘线，但每条线都是很密的抖动曲线，和本库几笔完成的简笔放在一起不是同一支笔。付费的 Pro 集没有采用。
 - [Game Icons](https://game-icons.net/)（CC BY 3.0）：实心剪影，不能按笔画描出来。

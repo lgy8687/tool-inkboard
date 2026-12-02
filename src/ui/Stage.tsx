@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
 import { PALETTE } from "../core/palette.ts";
 import type { Project } from "../core/types.ts";
 import { hitTest, preloadImages, renderFrame, screenToWorld } from "../render/draw.ts";
@@ -11,6 +11,7 @@ interface StageProps {
   selectedElementId: string | null;
   onSelectElement: (elementId: string | null) => void;
   onMove: (elementId: string, x: number, y: number, refit: boolean) => void;
+  onDropAsset?: (assetId: string) => void;
 }
 
 interface Drag {
@@ -21,7 +22,7 @@ interface Drag {
   y: number;
 }
 
-export function Stage({ project, playhead, playing, selectedBeatId, selectedElementId, onSelectElement, onMove }: StageProps) {
+export function Stage({ project, playhead, playing, selectedBeatId, selectedElementId, onSelectElement, onMove, onDropAsset }: StageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<Drag | null>(null);
   const [fontTick, setFontTick] = useState(0);
@@ -78,7 +79,11 @@ export function Stage({ project, playhead, playing, selectedBeatId, selectedElem
     });
   }, [project, playhead, playing, selectedBeatId, selectedElementId, fontTick, sizeTick]);
 
-  function pointerWorld(event: PointerEvent<HTMLCanvasElement>) {
+  function dragHasAsset(event: DragEvent<HTMLCanvasElement>): boolean {
+  return [...event.dataTransfer.types].includes("application/x-inkboard-asset");
+}
+
+function pointerWorld(event: PointerEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
@@ -132,6 +137,17 @@ export function Stage({ project, playhead, playing, selectedBeatId, selectedElem
         }}
         onPointerCancel={() => {
           dragRef.current = null;
+        }}
+        onDragOver={(event) => {
+          if (!dragHasAsset(event)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }}
+        onDrop={(event) => {
+          const assetId = event.dataTransfer.getData("application/x-inkboard-asset") || event.dataTransfer.getData("text/plain");
+          if (!assetId || !onDropAsset) return;
+          event.preventDefault();
+          onDropAsset(assetId);
         }}
       />
     </div>

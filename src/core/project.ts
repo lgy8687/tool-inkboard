@@ -1,7 +1,7 @@
 import { assetStroke, getAsset } from "../assets/library.ts";
 import { elementSizeForAsset, placeIntoRemainingSpace, refitGroup, relayoutGroup } from "./layout.ts";
 import { paperPreset } from "./palette.ts";
-import { applyTiming } from "./timing.ts";
+import { applyCameraNudges, applyTiming } from "./timing.ts";
 import { PROJECT_VERSION } from "./types.ts";
 import type { Project, TextAnchor, VectorElement } from "./types.ts";
 
@@ -114,6 +114,66 @@ export function relayoutBeatGroup(project: Project, beatId: string): Project {
   if (!group) return project;
   relayoutGroup(next.beats, group, next.aspect);
   return next;
+}
+
+/**
+ * 把素材库里的一笔加到当前这句。不关面板，也可以连续加。
+ * 有口播时只把新的一笔排进这句已有的时间里，不重算整片，免得字幕和声音错开。
+ */
+export function addStroke(project: Project, beatId: string, assetId: string, elementId?: string): Project {
+  const asset = getAsset(assetId);
+  if (!asset || asset.kind === "text" || asset.paths.length === 0) return project;
+  const next = clone(project);
+  const target = next.beats.find((item) => item.id === beatId);
+  if (!target) return project;
+  const phrase = target.text.trim();
+  const anchor = phrase ? locateAnchor(next, target, phrase, "at") ?? undefined : undefined;
+  const size = elementSizeForAsset(asset.id);
+  const element: VectorElement = {
+    id: elementId && elementId.trim() ? elementId : `el_${Math.random().toString(36).slice(2, 10)}`,
+    assetId: asset.id,
+    name: asset.name,
+    kind: asset.kind,
+    x: 0,
+    y: 0,
+    width: size.width,
+    height: size.height,
+    rotation: 0,
+    paths: [...asset.paths],
+    viewBox: asset.viewBox,
+    stroke: assetStroke(asset, next.ink, next.accent),
+    strokeWidth: asset.strokeWidth,
+    reveal: "draw",
+    anchor,
+    emphasis: target.elements.length === 0 ? "primary" : "secondary",
+    drawStartMs: target.drawStartMs,
+    drawEndMs: Math.max(target.drawEndMs, target.drawStartMs + 1),
+  };
+  target.elements.push(element);
+  const group = next.cameraGroups.find((item) => item.id === target.cameraGroupId);
+  if (group) {
+    placeIntoRemainingSpace(next.beats, group, element, next.aspect);
+    refitGroup(next.beats, group, next.aspect);
+  }
+  if (next.narration) {
+    scheduleWithinBeat(target, element);
+    applyCameraNudges(next.beats, next.cameraGroups);
+  } else {
+    next.durationMs = applyTiming(next.beats, next.cameraGroups);
+  }
+  return next;
+}
+
+function scheduleWithinBeat(beat: Project["beats"][number], element: VectorElement): void {
+  const speak = Math.max(1, beat.drawEndMs - beat.drawStartMs);
+  let start = beat.drawStartMs + Math.round(speak * 0.12);
+  const previousEnd = beat.elements
+    .filter((item) => item.id !== element.id && item.paths.length > 0 && (item.reveal ?? "draw") === "draw")
+    .reduce((max, item) => Math.max(max, item.drawEndMs), beat.drawStartMs);
+  if (start < previousEnd + 120) start = previousEnd + 120;
+  const room = Math.max(240, beat.drawEndMs - start);
+  element.drawStartMs = Math.round(start);
+  element.drawEndMs = Math.round(start + Math.min(1100, room));
 }
 
 export function insertImage(

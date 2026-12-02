@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import { getAsset } from "../assets/library.ts";
 import { runPipeline } from "../core/orchestrator.ts";
 import { PAPER_PRESETS, paperChoiceId } from "../core/palette.ts";
-import { fileBase, insertImage, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement, setPaper } from "../core/project.ts";
+import { addStroke, fileBase, insertImage, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement, setPaper } from "../core/project.ts";
 import { SAMPLE_SCRIPT, SAMPLE_TITLE } from "../core/sample.ts";
 import { beatAt, formatTime } from "../core/timing.ts";
 import type { LlmSettings, Project } from "../core/types.ts";
+import { AssetLibrary } from "./AssetLibrary.tsx";
 import { BeatList } from "./BeatList.tsx";
 import { ElementPanel } from "./ElementPanel.tsx";
 import { ExportDialog, ImageDialog, ModelDialog, ScriptDialog } from "./dialogs.tsx";
@@ -42,6 +44,7 @@ export function Editor() {
   const [modelOpen, setModelOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const [llm, setLlm] = useState<LlmSettings>(() => loadLlmSettings());
   const fileRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -202,6 +205,16 @@ export function Editor() {
 
   const selectedBeat = project?.beats.find((beat) => beat.id === selectedBeatId) ?? null;
 
+  function placeAsset(assetId: string) {
+    if (!selectedBeatId) return;
+    const asset = getAsset(assetId);
+    if (!asset || asset.paths.length === 0) return;
+    setPlaying(null);
+    const elementId = `el_${Math.random().toString(36).slice(2, 10)}`;
+    setProject((current) => (current ? addStroke(current, selectedBeatId, assetId, elementId) : current));
+    setSelectedElementId(elementId);
+  }
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground max-lg:h-auto max-lg:min-h-dvh max-lg:overflow-visible">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
@@ -258,8 +271,19 @@ export function Editor() {
       ) : null}
 
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[272px_minmax(0,1fr)_300px]">
-        {project ? <BeatList project={project} selectedBeatId={selectedBeatId} onSelect={selectBeat} /> : <div className="bg-card" />}
+        {project ? (
+          <BeatList
+            project={project}
+            selectedBeatId={selectedBeatId}
+            libraryOpen={libraryOpen}
+            onToggleLibrary={() => setLibraryOpen((open) => !open)}
+            onSelect={selectBeat}
+          />
+        ) : (
+          <div className="bg-card" />
+        )}
         <section className="flex min-h-0 min-w-0 flex-col">
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           {project ? (
             <Stage
               project={project}
@@ -272,10 +296,22 @@ export function Editor() {
                 if (!selectedBeatId) return;
                 setProject((current) => (current ? moveElement(current, selectedBeatId, elementId, x, y, refit) : current));
               }}
+              onDropAsset={(assetId) => placeAsset(assetId)}
             />
           ) : (
             <div className="grid min-h-[420px] flex-1 place-items-center text-sm text-muted-foreground">正在把示例文案排成镜头…</div>
           )}
+          {project ? (
+            <AssetLibrary
+              open={libraryOpen}
+              beatLabel={selectedBeat?.text ?? ""}
+              canAdd={Boolean(selectedBeat)}
+              onClose={() => setLibraryOpen(false)}
+              onAdd={(assetId) => placeAsset(assetId)}
+              onInsertImage={() => setImageOpen(true)}
+            />
+          ) : null}
+          </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2">
             <Button
               size="sm"
