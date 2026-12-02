@@ -4,6 +4,8 @@
 
 这是自用的本地编辑器。素材是本仓库里的原创简笔，加上几何占位。马善政毛笔楷书（SIL OFL）用来写画面上的短词。
 
+在线打开 [https://lgy8687.github.io/tool-inkboard/](https://lgy8687.github.io/tool-inkboard/)。推送到 `main` 后，GitHub Actions 会构建并发布到这个地址。
+
 ## 运行
 
 ```bash
@@ -20,6 +22,8 @@ npm test
 npm run build
 npm run preview
 ```
+
+生产构建的 `base` 是 `/tool-inkboard/`，和 GitHub Pages 项目站点一致。预览请打开 [http://127.0.0.1:4317/tool-inkboard/](http://127.0.0.1:4317/tool-inkboard/)。构建会把 `index.html` 复制为 `404.html`，这样在 Pages 上刷新子路径时仍会打开应用。
 
 ## 编辑器
 
