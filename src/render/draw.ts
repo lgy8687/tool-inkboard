@@ -1,3 +1,4 @@
+import { PALETTE, resolvePaper, type PaperPreset } from "../core/palette.ts";
 import type { Camera, Project, VectorElement } from "../core/types.ts";
 import { cameraAt, subtitleAt } from "../core/timing.ts";
 
@@ -17,12 +18,11 @@ export interface Rect {
   h: number;
 }
 
-const DESK = "#e6d9c6";
 const BRUSH = '"Ma Shan Zheng", "KaiTi", "STKaiti", "Songti SC", "SimSun", "WenQuanYi Micro Hei", serif';
 const SANS = '"WenQuanYi Micro Hei", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
 
 const pathCache = new Map<string, SVGPathElement>();
-let grain: HTMLCanvasElement | null = null;
+const fiberCache = new Map<string, HTMLCanvasElement>();
 let measureCtx: CanvasRenderingContext2D | null = null;
 
 function measureInk(font: string, text: string): number {
@@ -52,25 +52,52 @@ function pathLength(d: string): number {
   }
 }
 
-function paperGrain(): HTMLCanvasElement {
-  if (grain) return grain;
+/**
+ * 低频纤维，不是逐像素噪点。墨水画在纹理上面，H.264 也不容易把纸纹压成麻点。
+ */
+function paperTexture(preset: PaperPreset): HTMLCanvasElement {
+  const key = `${preset.id}:${preset.fiber}:${preset.density}:${preset.grain}`;
+  const cached = fiberCache.get(key);
+  if (cached) return cached;
+  const size = 320;
   const canvas = document.createElement("canvas");
-  canvas.width = 160;
-  canvas.height = 160;
+  canvas.width = size;
+  canvas.height = size;
   const context = canvas.getContext("2d");
   if (!context) return canvas;
-  const image = context.createImageData(160, 160);
-  let seed = 11;
-  for (let index = 0; index < image.data.length; index += 4) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const value = seed & 255;
-    image.data[index] = value;
-    image.data[index + 1] = value > 8 ? value - 8 : value;
-    image.data[index + 2] = value > 16 ? value - 16 : value;
-    image.data[index + 3] = 36;
+  context.lineCap = "round";
+  let seed = 2166136261;
+  for (const char of key) {
+    seed ^= char.codePointAt(0) ?? 0;
+    seed = Math.imul(seed, 16777619);
   }
-  context.putImageData(image, 0, 0);
-  grain = canvas;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const fibers = Math.round(52 * preset.density);
+  for (let index = 0; index < fibers; index += 1) {
+    const y = rand() * size;
+    const x = -24 + rand() * 36;
+    const length = 80 + rand() * 170;
+    const bend = (rand() - 0.5) * 16;
+    const alpha = (0.045 + rand() * 0.07) * preset.grain;
+    context.beginPath();
+    context.moveTo(x, y);
+    context.quadraticCurveTo(x + length * 0.5, y + bend, x + length, y + bend * 0.3);
+    context.strokeStyle = `rgba(${preset.fiber}, ${alpha.toFixed(3)})`;
+    context.lineWidth = 0.9 + rand() * 1.2;
+    context.stroke();
+  }
+  const specks = Math.round(14 * preset.density);
+  for (let index = 0; index < specks; index += 1) {
+    const alpha = (0.035 + rand() * 0.05) * preset.grain;
+    context.fillStyle = `rgba(${preset.fiber}, ${alpha.toFixed(3)})`;
+    context.beginPath();
+    context.ellipse(rand() * size, rand() * size, 0.7 + rand() * 1.5, 0.5 + rand() * 1.1, 0, 0, Math.PI * 2);
+    context.fill();
+  }
+  fiberCache.set(key, canvas);
   return canvas;
 }
 
@@ -96,23 +123,21 @@ export function renderFrame(
   const width = ctx.canvas.width;
   const height = ctx.canvas.height;
   const rect = options.fit === "letterbox" ? frameRect(width, height, project.aspect.w, project.aspect.h) : { x: 0, y: 0, w: width, h: height };
+  const paper = resolvePaper(project);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = options.fit === "letterbox" ? DESK : project.paper;
+  ctx.fillStyle = options.fit === "letterbox" ? PALETTE.desk : paper.color;
   ctx.fillRect(0, 0, width, height);
 
   ctx.save();
   roundedClip(ctx, rect, options.fit === "letterbox" ? 18 : 0);
-  ctx.fillStyle = project.paper;
+  ctx.fillStyle = paper.color;
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-  const pattern = ctx.createPattern(paperGrain(), "repeat");
+  const pattern = ctx.createPattern(paperTexture(paper), "repeat");
   if (pattern) {
-    ctx.save();
-    ctx.globalAlpha = 0.28;
     ctx.fillStyle = pattern;
     ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-    ctx.restore();
   }
   const vignette = ctx.createRadialGradient(
     rect.x + rect.w / 2,
@@ -123,7 +148,7 @@ export function renderFrame(
     rect.w * 0.72,
   );
   vignette.addColorStop(0, "rgba(90, 60, 30, 0)");
-  vignette.addColorStop(1, "rgba(90, 60, 30, 0.08)");
+  vignette.addColorStop(1, paper.vignette);
   ctx.fillStyle = vignette;
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
 

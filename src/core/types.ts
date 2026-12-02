@@ -67,7 +67,10 @@ export interface Project {
   script: string;
   aspect: Aspect;
   fps: number;
+  /** 铺底色。播放和导出都读这个值。 */
   paper: string;
+  /** 纸张预设 id，决定纤维纹理。旧项目可以没有。 */
+  paperId?: string;
   ink: string;
   accent: string;
   beats: Beat[];

@@ -148,9 +148,9 @@ function Thumbnail({ element }: { element: VectorElement }) {
     );
   }
   return (
-    <svg viewBox={`0 0 ${element.viewBox} ${element.viewBox}`} className="size-10 shrink-0 rounded-md bg-background p-1 text-foreground" aria-hidden="true">
+    <svg viewBox={`0 0 ${element.viewBox} ${element.viewBox}`} className="size-10 shrink-0 rounded-md bg-background p-1" aria-hidden="true">
       {element.paths.map((d, index) => (
-        <path key={index} d={d} fill="none" stroke="currentColor" strokeWidth={element.kind === "arrow" ? 6 : 5} strokeLinecap="round" strokeLinejoin="round" />
+        <path key={index} d={d} fill="none" stroke={element.stroke} strokeWidth={element.kind === "arrow" ? 6 : 5} strokeLinecap="round" strokeLinejoin="round" />
       ))}
     </svg>
   );

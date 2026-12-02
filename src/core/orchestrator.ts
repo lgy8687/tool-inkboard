@@ -1,9 +1,9 @@
-import { getAsset } from "../assets/library.ts";
 import type { IdFactory } from "./ids.ts";
 import { createIdFactory } from "./ids.ts";
 import { splitScript } from "./ingest.ts";
 import { elementSizeForAsset, layoutGroups } from "./layout.ts";
-import { DEFAULT_ASPECT, DEFAULT_FPS, PALETTE } from "./palette.ts";
+import { getAsset, assetStroke } from "../assets/library.ts";
+import { DEFAULT_ASPECT, DEFAULT_FPS, DEFAULT_PAPER_ID, PALETTE, paperPreset } from "./palette.ts";
 import { planScript } from "./planner.ts";
 import { applyTiming } from "./timing.ts";
 import type { Aspect, Beat, BeatAnnotation, CameraGroup, LlmSettings, Project, VectorElement } from "./types.ts";
@@ -36,7 +36,8 @@ export async function runPipeline(script: string, options: PipelineOptions = {})
     script: script.trim(),
     aspect,
     fps: options.fps ?? DEFAULT_FPS,
-    paper: PALETTE.paper,
+    paper: paperPreset(DEFAULT_PAPER_ID)?.color ?? PALETTE.paper,
+    paperId: DEFAULT_PAPER_ID,
     ink: PALETTE.ink,
     accent: PALETTE.accent,
     beats,
@@ -102,7 +103,7 @@ function buildElements(annotation: BeatAnnotation, ids: IdFactory): VectorElemen
       rotation: 0,
       paths: [...asset.paths],
       viewBox: asset.viewBox,
-      stroke: asset.kind === "arrow" ? PALETTE.accent : PALETTE.ink,
+      stroke: assetStroke(asset, PALETTE.ink, PALETTE.accent),
       strokeWidth: asset.strokeWidth,
       drawStartMs: 0,
       drawEndMs: 0,
