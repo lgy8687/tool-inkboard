@@ -21,7 +21,7 @@ export const BeatList = memo(function BeatList({ project, selectedBeatId, onSele
           </span>
         </div>
         <details className="rounded-md bg-secondary/50 px-2 py-1.5">
-          <summary className="cursor-pointer text-xs text-muted-foreground">查看全文，字幕按原句切，不会改写</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground">查看全文。弹幕按一口气切，不会改写</summary>
           <p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs leading-relaxed">{project.script}</p>
         </details>
       </div>

@@ -44,6 +44,7 @@ export function Editor() {
   const [imageOpen, setImageOpen] = useState(false);
   const [llm, setLlm] = useState<LlmSettings>(() => loadLlmSettings());
   const fileRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const playback = useRef({ origin: 0, end: 0, wall: 0 });
   const projectRef = useRef<Project | null>(project);
   const dialogsOpen = scriptOpen || modelOpen || exportOpen || imageOpen;
@@ -118,6 +119,27 @@ export function Editor() {
     frame = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(frame);
   }, [playing, playToken]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    const src = project?.narration?.src;
+    if (!audio || !src) return;
+    if (audio.getAttribute("src") !== src) audio.setAttribute("src", src);
+    if (playing) {
+      audio.currentTime = playback.current.origin / 1000;
+      void audio.play().catch(() => undefined);
+      return;
+    }
+    audio.pause();
+  }, [playing, playToken, project?.narration?.src]);
+
+  useEffect(() => {
+    if (playing) return;
+    const audio = audioRef.current;
+    if (!audio || !project?.narration?.src) return;
+    const target = playhead / 1000;
+    if (Math.abs(audio.currentTime - target) > 0.08) audio.currentTime = target;
+  }, [playhead, playing, project?.narration?.src]);
 
   const playFull = useCallback(() => {
     if (!project) return;
@@ -349,6 +371,7 @@ export function Editor() {
         )}
       </div>
 
+      <audio ref={audioRef} preload="auto" className="hidden" />
       <footer className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
         <span>{project ? (project.generatedBy === "llm" ? "模型分镜" : "本地分镜") : "准备中"}</span>
         <span>{llm.apiKey ? "模型密钥在本机" : "未配置密钥"}</span>

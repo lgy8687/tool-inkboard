@@ -61,7 +61,7 @@ export interface VectorElement {
 export interface Beat {
   id: string;
   index: number;
-  /** 一句原文，也是底部字幕。 */
+  /** 一条弹幕，是原文里的一口气。 */
   text: string;
   /** 在 script 里的字符偏移。text === script.slice(start, end)。旧项目可以没有。 */
   start?: number;
@@ -106,13 +106,24 @@ export interface Project {
   paperId?: string;
   ink: string;
   accent: string;
-  /** 一句一条字幕。连续几句可以共用一个镜头。 */
+  /** 一条弹幕一条字幕。同一段里的多条弹幕共用一个镜头。 */
   beats: Beat[];
   /** 一个镜头就是壁画上的一个场景。 */
   cameraGroups: CameraGroup[];
   durationMs: number;
   generatedBy: "mock" | "llm";
   warnings: string[];
+  /**
+   * 可选口播。有它时，字幕时间跟这段声音走，导出把声音写进 MP4。
+   * 没有时仍是静音轨。
+   */
+  narration?: Narration;
+}
+
+export interface Narration {
+  /** data URL，例如 data:audio/mpeg;base64,... */
+  src: string;
+  durationMs: number;
 }
 
 export interface PipelineImage {
