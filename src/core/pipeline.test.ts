@@ -5,11 +5,11 @@ import { ARTICLE_SCRIPT, ARTICLE_SOURCE, ARTICLE_TITLE } from "./article.ts";
 import { captionsMatchScript, splitScript, splitSentences } from "./ingest.ts";
 import { buildChatBody, chatCompletionsUrl, shouldDisableThinking } from "./llm.ts";
 import { outputSize } from "./layout.ts";
-import { penPhase } from "./pen.ts";
+import { isStrokeElement, penPhase } from "./pen.ts";
 import { planFromModelOrLocal, scenesFromModel } from "./planner.ts";
 import { runPipeline } from "./orchestrator.ts";
 import { DEFAULT_PAPER_ID, INK_COLORS, PAPER_PRESETS, paperPreset, resolvePaper } from "./palette.ts";
-import { addStroke, insertImage, moveElement, replaceElement, setPaper } from "./project.ts";
+import { DUPLICATE_NUDGE, addStroke, deleteElement, duplicateElement, insertImage, moveElement, pasteElement, replaceElement, setPaper } from "./project.ts";
 import { SAMPLE_SCRIPT } from "./sample.ts";
 import { applySpeechCues, cameraAt } from "./timing.ts";
 import type { VectorElement } from "./types.ts";
@@ -137,6 +137,106 @@ describe("本地流水线", () => {
     const placed = moved.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === element.id);
     expect(placed?.x).toBe(40);
     expect(placed?.y).toBe(80);
+  });
+
+  it("复制留在同一句，锚点和时间不动，删除只拿掉那一笔", async () => {
+    const project = await runPipeline(SAMPLE_SCRIPT, { llm: null });
+    const beat = project.beats.find((item) => item.elements.some((element) => element.anchor && element.paths.length > 0));
+    const element = beat?.elements.find((item) => item.anchor && item.paths.length > 0);
+    expect(beat && element?.anchor).toBeTruthy();
+    if (!beat || !element?.anchor) return;
+    expect(duplicateElement(project, beat.id, "不存在")).toBe(project);
+    expect(deleteElement(project, beat.id, "不存在")).toBe(project);
+
+    const next = duplicateElement(project, beat.id, element.id, "el_copy");
+    const copiedBeat = next.beats.find((item) => item.id === beat.id);
+    const original = copiedBeat?.elements.find((item) => item.id === element.id);
+    const copy = copiedBeat?.elements.find((item) => item.id === "el_copy");
+    expect(original && copy).toBeTruthy();
+    if (!original || !copy) return;
+    expect(copiedBeat?.elements.map((item) => item.id)[copiedBeat.elements.findIndex((item) => item.id === element.id) + 1]).toBe("el_copy");
+    expect(copy.assetId).toBe(element.assetId);
+    expect(copy.paths).toEqual(element.paths);
+    expect(copy.paths).not.toBe(original.paths);
+    expect(copy.anchor).toEqual(element.anchor);
+    expect(copy.anchor).not.toBe(original.anchor);
+    expect(copy.drawStartMs).toBe(element.drawStartMs);
+    expect(copy.drawEndMs).toBe(element.drawEndMs);
+    expect(copy.reveal).toBe(element.reveal);
+    expect(copy.x).toBe(element.x + DUPLICATE_NUDGE);
+    expect(copy.y).toBe(element.y + DUPLICATE_NUDGE);
+    expect(original.x).toBe(element.x);
+    expect(original.y).toBe(element.y);
+    expect(next.script).toBe(project.script);
+    expect(next.durationMs).toBe(project.durationMs);
+    expect(next.cameraGroups).toEqual(project.cameraGroups);
+    expect(next.beats.map((item) => item.text)).toEqual(project.beats.map((item) => item.text));
+    expect(next.beats.map((item) => item.drawStartMs)).toEqual(project.beats.map((item) => item.drawStartMs));
+    for (const other of project.beats) {
+      if (other.id === beat.id) continue;
+      expect(next.beats.find((item) => item.id === other.id)?.elements).toEqual(other.elements);
+    }
+
+    const again = duplicateElement(next, beat.id, element.id, "el_copy_2");
+    const second = again.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === "el_copy_2");
+    expect(second?.x).toBe(element.x + DUPLICATE_NUDGE * 2);
+    expect(second?.y).toBe(element.y + DUPLICATE_NUDGE * 2);
+    expect(second?.anchor).toEqual(element.anchor);
+
+    const snapshot = structuredClone(element);
+    snapshot.name = "手抄的副本";
+    const pasted = pasteElement(project, beat.id, snapshot, "el_pasted");
+    const pastedElement = pasted.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === "el_pasted");
+    expect(pastedElement?.name).toBe("手抄的副本");
+    expect(pastedElement?.x).toBe(element.x + DUPLICATE_NUDGE);
+    expect(pastedElement?.anchor).toEqual(element.anchor);
+    expect(pasted.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === element.id)?.name).toBe(element.name);
+    expect(pasteElement(project, "没有这句", snapshot, "el_lost")).toBe(project);
+
+    const removed = deleteElement(next, beat.id, "el_copy");
+    const after = removed.beats.find((item) => item.id === beat.id);
+    expect(after?.elements.some((item) => item.id === "el_copy")).toBe(false);
+    const kept = after?.elements.find((item) => item.id === element.id);
+    expect(kept?.x).toBe(element.x);
+    expect(kept?.drawStartMs).toBe(element.drawStartMs);
+    expect(kept?.anchor).toEqual(element.anchor);
+    expect(removed.script).toBe(project.script);
+    expect(removed.durationMs).toBe(project.durationMs);
+    expect(removed.cameraGroups).toEqual(project.cameraGroups);
+    expect(deleteElement(removed, beat.id, "el_copy")).toBe(removed);
+  });
+
+  it("复制引用图仍是飞入或推入，笔不会去描它", async () => {
+    const script = "提到50%的时候看这张图。";
+    const project = await runPipeline(script, { llm: null });
+    const beat = project.beats[0];
+    expect(beat).toBeTruthy();
+    if (!beat) return;
+    const withImage = insertImage(project, beat.id, {
+      src: TINY_PNG,
+      phrase: "50%",
+      reveal: "fly",
+      width: 8,
+      height: 8,
+    });
+    const image = withImage.beats[0]?.elements.find((element) => element.kind === "image");
+    expect(image).toBeTruthy();
+    if (!image) return;
+    const next = duplicateElement(withImage, beat.id, image.id, "el_img_copy");
+    const copy = next.beats[0]?.elements.find((element) => element.id === "el_img_copy");
+    expect(copy?.kind).toBe("image");
+    expect(copy?.reveal).toBe("fly");
+    expect(copy?.paths).toEqual([]);
+    expect(copy?.imageSrc).toBe(image.imageSrc);
+    expect(copy?.anchor).toEqual(image.anchor);
+    expect(copy?.drawStartMs).toBe(image.drawStartMs);
+    expect(copy?.drawEndMs).toBe(image.drawEndMs);
+    expect(copy && isStrokeElement(copy)).toBe(false);
+    expect(next.script).toBe(script);
+    expect(next.durationMs).toBe(withImage.durationMs);
+    if (!copy) return;
+    const during = penPhase(next, (copy.drawStartMs + copy.drawEndMs) / 2);
+    expect(during.mode === "draw" && during.elementId === copy.id).toBe(false);
   });
 
   it("输出尺寸跟着宽高比走", () => {
@@ -322,7 +422,7 @@ describe("纸色", () => {
     const edited = resolvePaper({ paper: "#112233", paperId: "gray" });
     expect(edited.id).toBe("gray");
     expect(edited.color).toBe("#112233");
-    expect(edited.density).toBe(paperPreset("gray")?.density);
+    expect(paperPreset("gray")?.color).toBe("#d7d4ce");
     expect(resolvePaper({ paper: "#112233" }).id).toBe("custom");
   });
 });

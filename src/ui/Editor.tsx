@@ -5,10 +5,10 @@ import { Separator } from "@/components/ui/separator";
 import { getAsset } from "../assets/library.ts";
 import { runPipeline } from "../core/orchestrator.ts";
 import { PAPER_PRESETS, paperChoiceId } from "../core/palette.ts";
-import { addStroke, fileBase, insertImage, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement, setPaper } from "../core/project.ts";
+import { addStroke, deleteElement, duplicateElement, fileBase, insertImage, isProject, moveElement, pasteElement, relayoutBeatGroup, resizeElement, setPaper } from "../core/project.ts";
 import { SAMPLE_SCRIPT, SAMPLE_TITLE } from "../core/sample.ts";
 import { beatAt, formatTime } from "../core/timing.ts";
-import type { LlmSettings, Project } from "../core/types.ts";
+import type { LlmSettings, Project, VectorElement } from "../core/types.ts";
 import { AssetLibrary } from "./AssetLibrary.tsx";
 import { BeatList } from "./BeatList.tsx";
 import { ElementPanel } from "./ElementPanel.tsx";
@@ -18,6 +18,12 @@ import { downloadBlob, loadLlmSettings } from "./settings.ts";
 
 const PROJECT_KEY = "tool-inkboard-project-v1";
 type PlayMode = "full" | "beat" | null;
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
 
 function readSavedProject(): Project | null {
   try {
@@ -50,6 +56,7 @@ export function Editor() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const playback = useRef({ origin: 0, end: 0, wall: 0 });
   const projectRef = useRef<Project | null>(project);
+  const clipboardRef = useRef<{ beatId: string; element: VectorElement } | null>(null);
   const dialogsOpen = scriptOpen || modelOpen || exportOpen || imageOpen;
 
   useEffect(() => {
@@ -157,18 +164,87 @@ export function Editor() {
     begin(beat.cameraStartMs, beat.drawEndMs + beat.pauseMs, "beat");
   }, [begin, project, selectedBeatId]);
 
+  const removeElement = useCallback((beatId: string, elementId: string) => {
+    setPlaying(null);
+    setProject((current) => (current ? deleteElement(current, beatId, elementId) : current));
+    setSelectedElementId((current) => (current === elementId ? null : current));
+  }, []);
+
+  const copyElement = useCallback((beatId: string, elementId: string) => {
+    const source = projectRef.current?.beats.find((item) => item.id === beatId)?.elements.find((item) => item.id === elementId);
+    if (source) clipboardRef.current = { beatId, element: structuredClone(source) };
+    const newId = `el_${Math.random().toString(36).slice(2, 10)}`;
+    let pasted = false;
+    setPlaying(null);
+    setProject((current) => {
+      if (!current) return current;
+      const next = duplicateElement(current, beatId, elementId, newId);
+      pasted = next !== current;
+      return next;
+    });
+    if (!pasted) return;
+    setSelectedBeatId(beatId);
+    setSelectedElementId(newId);
+    setPlayhead((current) => (source && current + 1 < source.drawStartMs ? source.drawEndMs : current));
+  }, []);
+
+  const pasteClipboard = useCallback(() => {
+    const clip = clipboardRef.current;
+    const currentProject = projectRef.current;
+    if (!clip || !currentProject) return;
+    const newId = `el_${Math.random().toString(36).slice(2, 10)}`;
+    const next = pasteElement(currentProject, clip.beatId, clip.element, newId);
+    if (next === currentProject) return;
+    setPlaying(null);
+    setProject(next);
+    setSelectedBeatId(clip.beatId);
+    setSelectedElementId(newId);
+    const beat = next.beats.find((item) => item.id === clip.beatId);
+    if (beat) setPlayhead((current) => Math.max(current, beat.drawEndMs));
+  }, []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || dialogsOpen) return;
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      event.preventDefault();
-      if (playing) setPlaying(null);
-      else playFull();
+      if (dialogsOpen || isTypingTarget(event.target)) return;
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (playing) setPlaying(null);
+        else playFull();
+        return;
+      }
+      if (event.repeat) return;
+      const command = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (command && !event.altKey && key === "c") {
+        if ((window.getSelection()?.toString() ?? "").length > 0) return;
+        if (!project || !selectedBeatId || !selectedElementId) return;
+        const element = project.beats.find((item) => item.id === selectedBeatId)?.elements.find((item) => item.id === selectedElementId);
+        if (!element) return;
+        clipboardRef.current = { beatId: selectedBeatId, element: structuredClone(element) };
+        event.preventDefault();
+        return;
+      }
+      if (command && !event.altKey && key === "v") {
+        if (!clipboardRef.current) return;
+        event.preventDefault();
+        pasteClipboard();
+        return;
+      }
+      if (command && !event.altKey && key === "d") {
+        if (!selectedBeatId || !selectedElementId) return;
+        event.preventDefault();
+        copyElement(selectedBeatId, selectedElementId);
+        return;
+      }
+      if ((event.key === "Delete" || event.key === "Backspace") && !command && !event.altKey) {
+        if (!selectedBeatId || !selectedElementId) return;
+        event.preventDefault();
+        removeElement(selectedBeatId, selectedElementId);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialogsOpen, playFull, playing]);
+  }, [copyElement, dialogsOpen, pasteClipboard, playFull, playing, project, removeElement, selectedBeatId, selectedElementId]);
 
   const selectBeat = useCallback(
     (beatId: string) => {
@@ -292,6 +368,14 @@ export function Editor() {
               selectedBeatId={selectedBeatId}
               selectedElementId={selectedElementId}
               onSelectElement={setSelectedElementId}
+              onDelete={() => {
+                if (!selectedBeatId || !selectedElementId) return;
+                removeElement(selectedBeatId, selectedElementId);
+              }}
+              onDuplicate={() => {
+                if (!selectedBeatId || !selectedElementId) return;
+                copyElement(selectedBeatId, selectedElementId);
+              }}
               onMove={(elementId, x, y, refit) => {
                 if (!selectedBeatId) return;
                 setProject((current) => (current ? moveElement(current, selectedBeatId, elementId, x, y, refit) : current));
@@ -388,9 +472,13 @@ export function Editor() {
             beatId={selectedBeatId}
             selectedElementId={selectedElementId}
             onSelectElement={setSelectedElementId}
-            onReplace={(elementId, assetId) => {
+            onDelete={(elementId) => {
               if (!selectedBeatId) return;
-              setProject((current) => (current ? replaceElement(current, selectedBeatId, elementId, assetId) : current));
+              removeElement(selectedBeatId, elementId);
+            }}
+            onDuplicate={(elementId) => {
+              if (!selectedBeatId) return;
+              copyElement(selectedBeatId, elementId);
             }}
             onResize={(elementId, width) => {
               if (!selectedBeatId) return;
@@ -412,6 +500,8 @@ export function Editor() {
         <span>{project ? (project.generatedBy === "llm" ? "模型分镜" : "本地分镜") : "准备中"}</span>
         <span>{llm.apiKey ? "模型密钥在本机" : "未配置密钥"}</span>
         <span>空格播放</span>
+        <span>Delete 删除</span>
+        <span>Ctrl/⌘ C V 复制</span>
         <span className="truncate">{selectedBeat ? selectedBeat.text : "点左边一句，字幕就是原文"}</span>
       </footer>
 

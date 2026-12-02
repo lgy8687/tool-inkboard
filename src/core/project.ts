@@ -59,6 +59,81 @@ export function resizeElement(project: Project, beatId: string, elementId: strin
   return next;
 }
 
+/** 复制时在原位上错开的距离。连续复制会再往外让一格，避免叠在同一点。 */
+export const DUPLICATE_NUDGE = 36;
+
+function elementIds(project: Project): Set<string> {
+  const ids = new Set<string>();
+  for (const beat of project.beats) {
+    for (const element of beat.elements) ids.add(element.id);
+  }
+  return ids;
+}
+
+function uniqueElementId(project: Project, preferred?: string): string {
+  const used = elementIds(project);
+  const requested = preferred?.trim();
+  if (requested && !used.has(requested)) return requested;
+  let id = "";
+  do {
+    id = `el_${Math.random().toString(36).slice(2, 10)}`;
+  } while (used.has(id));
+  return id;
+}
+
+function nudgedPosition(elements: VectorElement[], x: number, y: number): { x: number; y: number } {
+  let nextX = x;
+  let nextY = y;
+  for (let step = 0; step < 12; step += 1) {
+    nextX += DUPLICATE_NUDGE;
+    nextY += DUPLICATE_NUDGE;
+    const blocked = elements.some((item) => Math.abs(item.x - nextX) < 8 && Math.abs(item.y - nextY) < 8);
+    if (!blocked) return { x: Math.round(nextX), y: Math.round(nextY) };
+  }
+  return { x: Math.round(nextX), y: Math.round(nextY) };
+}
+
+/**
+ * 把一笔贴回同一句。锚点、路径、出现时间和描边都保持抄下来的样子，只错开位置。
+ * 不重排时间，也不改镜头，免得把这一镜的景别打散。
+ */
+export function pasteElement(project: Project, beatId: string, source: VectorElement, newId?: string): Project {
+  const beatIndex = project.beats.findIndex((beat) => beat.id === beatId);
+  if (beatIndex < 0) return project;
+  const next = clone(project);
+  const beat = next.beats[beatIndex];
+  if (!beat) return project;
+  const copy = structuredClone(source);
+  copy.id = uniqueElementId(next, newId);
+  const spot = nudgedPosition(beat.elements, source.x, source.y);
+  copy.x = spot.x;
+  copy.y = spot.y;
+  const after = beat.elements.findIndex((item) => item.id === source.id);
+  if (after >= 0) beat.elements.splice(after + 1, 0, copy);
+  else beat.elements.push(copy);
+  return next;
+}
+
+/** 复制当前这一笔，留在同一句。 */
+export function duplicateElement(project: Project, beatId: string, elementId: string, newId?: string): Project {
+  const found = findElement(project, beatId, elementId);
+  if (!found) return project;
+  return pasteElement(project, beatId, found.element, newId);
+}
+
+/** 从这一句拿掉一笔。字幕、其他笔和镜头都保持原样。 */
+export function deleteElement(project: Project, beatId: string, elementId: string): Project {
+  const beatIndex = project.beats.findIndex((beat) => beat.id === beatId);
+  if (beatIndex < 0) return project;
+  const beat = project.beats[beatIndex];
+  if (!beat?.elements.some((item) => item.id === elementId)) return project;
+  const next = clone(project);
+  const target = next.beats[beatIndex];
+  if (!target) return project;
+  target.elements = target.elements.filter((item) => item.id !== elementId);
+  return next;
+}
+
 export function replaceElement(project: Project, beatId: string, elementId: string, assetId: string): Project {
   const next = clone(project);
   const found = findElement(next, beatId, elementId);
