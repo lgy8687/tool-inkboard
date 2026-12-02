@@ -18,7 +18,11 @@ export function shouldDisableThinking(settings: LlmSettings): boolean {
 
 export function assetCatalog(): string {
   return LIBRARY.filter((asset) => asset.id !== "label")
-    .map((asset) => `${asset.id}（${asset.name}）`)
+    .map((asset) => {
+      const words = asset.keywords.filter((word) => /[\u4e00-\u9fff]/.test(word) && word !== asset.name).slice(0, 3);
+      const extra = words.length ? `：${words.join("/")}` : "";
+      return `${asset.id}（${asset.name}${extra}）`;
+    })
     .join("、");
 }
 

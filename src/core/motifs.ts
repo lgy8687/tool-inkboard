@@ -1,12 +1,43 @@
+import { LIBRARY } from "../assets/library.ts";
 import type { ScriptSentence } from "./ingest.ts";
 import type { AnchorCue } from "./types.ts";
 
 /**
- * 本地分镜用的少量「这一段在讲什么」。
- * 先按段落定场景，再从这里挑最多两个陪衬。
- * 不扫描素材库关键词，也不为了用上某个图标去改句子。
- * 对不上就这一镜不画，字幕照样走。
+ * 本地分镜用的「这一段在讲什么」。
+ * 先按段落定场景，再最多挂两个笔画。短语必须是原文里的连续切片。
+ * 写在 SCENE_MOTIFS 里的短语优先，用来保住示例里已经对上的那几个。
+ * 其余用素材的中文名和别名。太泛的词只给搜索，不自动画上去。
+ * 对不上就这一镜不画，字幕照样走。不会为了用上某个图标去改句子。
  */
+
+/**
+ * 这些词几乎每段都会碰到。留在 keywords 里是为了能搜到，不拿来自动配图。
+ */
+const MATCH_STOPWORDS = new Set([
+  "大家",
+  "人们",
+  "人群",
+  "开始",
+  "时间",
+  "小时",
+  "分钟",
+  "一句",
+  "句话",
+  "问题",
+  "怎么",
+  "为什么",
+  "看到",
+  "看见",
+  "正确",
+  "完成",
+  "重要",
+  "喜欢",
+  "方法",
+  "设置",
+  "重点",
+  "放松",
+  "生长",
+]);
 export const SCENE_MOTIFS: ReadonlyArray<{ phrase: string; assetId: string; priority: number }> = [
   { phrase: "打勾", assetId: "check", priority: 100 },
   { phrase: "打叉", assetId: "cross", priority: 100 },
@@ -37,6 +68,43 @@ export const SCENE_MOTIFS: ReadonlyArray<{ phrase: string; assetId: string; prio
   { phrase: "疑问", assetId: "question", priority: 40 },
 ];
 
+interface MatchPhrase {
+  phrase: string;
+  assetId: string;
+  priority: number;
+}
+
+function aliasPriority(phrase: string): number {
+  return 12 + Math.min(Array.from(phrase).length, 8);
+}
+
+/** 手写短语在前，素材别名在后。同一素材的同一短语只留优先级更高的那条。 */
+export function matchPhrases(): MatchPhrase[] {
+  const phrases: MatchPhrase[] = SCENE_MOTIFS.map((motif) => ({ ...motif }));
+  const rank = new Map(phrases.map((item) => [`${item.assetId}\0${item.phrase}`, item.priority]));
+  for (const asset of LIBRARY) {
+    if (asset.id === "label" || asset.kind === "text" || asset.paths.length === 0) continue;
+    const aliases = [asset.name, ...asset.keywords];
+    for (const raw of aliases) {
+      const phrase = raw.trim();
+      if (Array.from(phrase).length < 2 || MATCH_STOPWORDS.has(phrase)) continue;
+      const key = `${asset.id}\0${phrase}`;
+      const priority = aliasPriority(phrase);
+      const existing = rank.get(key);
+      if (existing !== undefined && existing >= priority) continue;
+      rank.set(key, priority);
+      if (existing === undefined) phrases.push({ phrase, assetId: asset.id, priority });
+      else {
+        const found = phrases.find((item) => item.assetId === asset.id && item.phrase === phrase);
+        if (found) found.priority = priority;
+      }
+    }
+  }
+  return phrases;
+}
+
+const PHRASES = matchPhrases();
+
 export interface MotifVisual {
   sentenceIndex: number;
   phrase: string;
@@ -58,7 +126,7 @@ interface Hit {
 export function visualsForScene(sentences: ScriptSentence[]): MotifVisual[] {
   const hits: Hit[] = [];
   for (const sentence of sentences) {
-    for (const motif of SCENE_MOTIFS) {
+    for (const motif of PHRASES) {
       if (Array.from(motif.phrase).length < 2) continue;
       const local = sentence.text.indexOf(motif.phrase);
       if (local < 0) continue;

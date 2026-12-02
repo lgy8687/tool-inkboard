@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { Project, VectorElement } from "../core/types.ts";
 import { formatTime } from "../core/timing.ts";
@@ -6,20 +7,25 @@ import { formatTime } from "../core/timing.ts";
 interface BeatListProps {
   project: Project;
   selectedBeatId: string | null;
+  libraryOpen: boolean;
+  onToggleLibrary: () => void;
   onSelect: (beatId: string) => void;
 }
 
-export const BeatList = memo(function BeatList({ project, selectedBeatId, onSelect }: BeatListProps) {
+export const BeatList = memo(function BeatList({ project, selectedBeatId, libraryOpen, onToggleLibrary, onSelect }: BeatListProps) {
   const beats = new Map(project.beats.map((beat) => [beat.id, beat]));
   return (
     <aside className="flex h-72 min-h-0 flex-col border-b border-border bg-card lg:h-full lg:border-r lg:border-b-0">
       <div className="space-y-2 px-3 py-2.5">
-        <div className="flex items-baseline justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-medium">原文</h2>
-          <span className="text-xs text-muted-foreground">
-            {project.cameraGroups.length} 个场景 · {project.beats.length} 句
-          </span>
+          <Button size="sm" variant={libraryOpen ? "default" : "outline"} aria-expanded={libraryOpen} onClick={onToggleLibrary}>
+            素材
+          </Button>
         </div>
+        <p className="text-xs text-muted-foreground">
+          {project.cameraGroups.length} 个场景 · {project.beats.length} 句
+        </p>
         <details className="rounded-md bg-secondary/50 px-2 py-1.5">
           <summary className="cursor-pointer text-xs text-muted-foreground">查看全文。弹幕按一口气切，不会改写</summary>
           <p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs leading-relaxed">{project.script}</p>
