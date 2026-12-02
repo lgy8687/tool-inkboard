@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { PALETTE } from "../core/palette.ts";
 import type { Project } from "../core/types.ts";
 import { hitTest, renderFrame, screenToWorld } from "../render/draw.ts";
 
@@ -77,7 +78,7 @@ export function Stage({ project, playhead, playing, selectedBeatId, selectedElem
   }
 
   return (
-    <div className="relative min-h-[420px] flex-1 bg-[#e6d9c6]">
+    <div className="relative min-h-[420px] flex-1" style={{ background: PALETTE.desk }}>
       <canvas
         ref={canvasRef}
         className="absolute inset-0 size-full touch-none"

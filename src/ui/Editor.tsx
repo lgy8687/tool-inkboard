@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { runPipeline } from "../core/orchestrator.ts";
-import { fileBase, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement } from "../core/project.ts";
+import { PAPER_PRESETS, paperChoiceId } from "../core/palette.ts";
+import { fileBase, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement, setPaper } from "../core/project.ts";
 import { SAMPLE_SCRIPT } from "../core/sample.ts";
 import { beatAt, formatTime } from "../core/timing.ts";
 import type { LlmSettings, Project } from "../core/types.ts";
@@ -154,7 +156,8 @@ export function Editor() {
     setError(null);
     setPlaying(null);
     try {
-      const next = await runPipeline(script, { llm: useModel ? llm : null });
+      const generated = await runPipeline(script, { llm: useModel ? llm : null });
+      const next = project?.paperId ? setPaper(generated, project.paperId) : generated;
       setProject(next);
       setSelectedBeatId(next.beats[0]?.id ?? null);
       setSelectedElementId(null);
@@ -273,6 +276,33 @@ export function Editor() {
             <span className="text-xs tabular-nums text-muted-foreground">
               {formatTime(playhead)} / {formatTime(project?.durationMs ?? 0)}
             </span>
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span id="paper-label">纸</span>
+              <Select
+                value={project ? paperChoiceId(project) : "rough"}
+                disabled={!project}
+                onValueChange={(paperId) => {
+                  setProject((current) => (current ? setPaper(current, paperId) : current));
+                }}
+              >
+                <SelectTrigger className="h-8 w-[7.4rem] bg-background" aria-labelledby="paper-label">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PAPER_PRESETS.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id}>
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="size-3 shrink-0 rounded-[3px] border border-black/15"
+                          style={{ backgroundColor: preset.color }}
+                        />
+                        {preset.name}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <input
               className="h-1.5 min-w-32 flex-1 accent-[#a33b32]"
               type="range"

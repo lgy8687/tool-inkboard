@@ -1,5 +1,6 @@
-import { getAsset } from "../assets/library.ts";
+import { assetStroke, getAsset } from "../assets/library.ts";
 import { elementSizeForAsset, refitGroup, relayoutGroup } from "./layout.ts";
+import { paperPreset } from "./palette.ts";
 import { PROJECT_VERSION } from "./types.ts";
 import type { Project, VectorElement } from "./types.ts";
 
@@ -87,7 +88,7 @@ export function replaceElement(project: Project, beatId: string, elementId: stri
     found.element.paths = [...asset.paths];
     found.element.viewBox = asset.viewBox;
     found.element.strokeWidth = asset.strokeWidth;
-    found.element.stroke = asset.kind === "arrow" ? next.accent : next.ink;
+    found.element.stroke = assetStroke(asset, next.ink, next.accent);
     found.element.text = undefined;
     found.element.width = size.width;
     found.element.height = size.height;
@@ -106,6 +107,15 @@ export function relayoutBeatGroup(project: Project, beatId: string): Project {
   const group = next.cameraGroups.find((item) => item.id === beat.cameraGroupId);
   if (!group) return project;
   relayoutGroup(next.beats, group, next.aspect);
+  return next;
+}
+
+export function setPaper(project: Project, paperId: string): Project {
+  const preset = paperPreset(paperId);
+  if (!preset || (project.paperId === preset.id && project.paper === preset.color)) return project;
+  const next = clone(project);
+  next.paperId = preset.id;
+  next.paper = preset.color;
   return next;
 }
 
