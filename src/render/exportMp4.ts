@@ -1,6 +1,6 @@
 import { outputSize } from "../core/layout.ts";
 import type { Project } from "../core/types.ts";
-import { renderFrame } from "./draw.ts";
+import { preloadImages, renderFrame } from "./draw.ts";
 
 export const FFMPEG_AAC_HINT =
   'ffmpeg -y -i input.mp4 -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000 -c:v copy -c:a aac -shortest -movflags +faststart output.mp4';
@@ -37,6 +37,7 @@ export async function exportProjectMp4(project: Project, options: ExportOptions)
 
   await document.fonts.load('64px "Ma Shan Zheng"');
   await document.fonts.load('32px "WenQuanYi Micro Hei"');
+  await preloadImages(project);
 
   const {
     AudioBufferSource,

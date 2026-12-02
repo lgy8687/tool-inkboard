@@ -4,13 +4,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator";
 import { runPipeline } from "../core/orchestrator.ts";
 import { PAPER_PRESETS, paperChoiceId } from "../core/palette.ts";
-import { fileBase, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement, setPaper } from "../core/project.ts";
-import { SAMPLE_SCRIPT } from "../core/sample.ts";
+import { fileBase, insertImage, isProject, moveElement, relayoutBeatGroup, replaceElement, resizeElement, setPaper } from "../core/project.ts";
+import { SAMPLE_SCRIPT, SAMPLE_TITLE } from "../core/sample.ts";
 import { beatAt, formatTime } from "../core/timing.ts";
 import type { LlmSettings, Project } from "../core/types.ts";
 import { BeatList } from "./BeatList.tsx";
 import { ElementPanel } from "./ElementPanel.tsx";
-import { ExportDialog, ModelDialog, ScriptDialog } from "./dialogs.tsx";
+import { ExportDialog, ImageDialog, ModelDialog, ScriptDialog } from "./dialogs.tsx";
 import { Stage } from "./Stage.tsx";
 import { downloadBlob, loadLlmSettings } from "./settings.ts";
 
@@ -41,16 +41,21 @@ export function Editor() {
   const [scriptOpen, setScriptOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [imageOpen, setImageOpen] = useState(false);
   const [llm, setLlm] = useState<LlmSettings>(() => loadLlmSettings());
   const fileRef = useRef<HTMLInputElement>(null);
   const playback = useRef({ origin: 0, end: 0, wall: 0 });
   const projectRef = useRef<Project | null>(project);
-  const dialogsOpen = scriptOpen || modelOpen || exportOpen;
+  const dialogsOpen = scriptOpen || modelOpen || exportOpen || imageOpen;
 
   useEffect(() => {
     if (!project) return;
     const handle = window.setTimeout(() => {
-      sessionStorage.setItem(PROJECT_KEY, JSON.stringify(project));
+      try {
+        sessionStorage.setItem(PROJECT_KEY, JSON.stringify(project));
+      } catch {
+        // 嵌了引用图的项目可能超过会话存储，播放不依赖这份缓存。
+      }
     }, 250);
     return () => window.clearTimeout(handle);
   }, [project]);
@@ -65,7 +70,7 @@ export function Editor() {
   useEffect(() => {
     if (project) return;
     let cancel = false;
-    void runPipeline(SAMPLE_SCRIPT, { llm: null })
+    void runPipeline(SAMPLE_SCRIPT, { llm: null, title: SAMPLE_TITLE })
       .then((next) => {
         if (cancel) return;
         projectRef.current = next;
@@ -259,7 +264,7 @@ export function Editor() {
               {playing === "full" ? "暂停" : "播放整片"}
             </Button>
             <Button size="sm" variant="secondary" disabled={!selectedBeat} onClick={playBeat}>
-              播放本拍
+              播放这句
             </Button>
             <Button
               size="sm"
@@ -337,6 +342,7 @@ export function Editor() {
               if (!selectedBeatId) return;
               setProject((current) => (current ? relayoutBeatGroup(current, selectedBeatId) : current));
             }}
+            onInsertImage={() => setImageOpen(true)}
           />
         ) : (
           <div className="bg-card" />
@@ -344,10 +350,10 @@ export function Editor() {
       </div>
 
       <footer className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-        <span>{project ? (project.generatedBy === "llm" ? "模型挑选" : "本地规则") : "准备中"}</span>
+        <span>{project ? (project.generatedBy === "llm" ? "模型分镜" : "本地分镜") : "准备中"}</span>
         <span>{llm.apiKey ? "模型密钥在本机" : "未配置密钥"}</span>
         <span>空格播放</span>
-        <span className="truncate">{selectedBeat ? selectedBeat.text : "点左边一行，只看这一拍的元素"}</span>
+        <span className="truncate">{selectedBeat ? selectedBeat.text : "点左边一句，字幕就是原文"}</span>
       </footer>
 
       <ScriptDialog
@@ -360,6 +366,24 @@ export function Editor() {
       />
       <ModelDialog open={modelOpen} onOpenChange={setModelOpen} settings={llm} onSave={setLlm} />
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} project={project} />
+      <ImageDialog
+        open={imageOpen}
+        onOpenChange={setImageOpen}
+        sentence={selectedBeat?.text ?? ""}
+        onInsert={(image) => {
+          if (!project || !selectedBeatId) return;
+          const next = insertImage(project, selectedBeatId, image);
+          if (next === project) {
+            setError("这一句里没有这几个字，图片没有插入。");
+            return;
+          }
+          const beat = next.beats.find((item) => item.id === selectedBeatId);
+          const placed = [...(beat?.elements ?? [])].reverse().find((item) => item.kind === "image" && item.imageSrc === image.src);
+          setProject(next);
+          if (placed) setSelectedElementId(placed.id);
+          setError(null);
+        }}
+      />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { PALETTE, resolvePaper, type PaperPreset } from "../core/palette.ts";
+import { isStrokeElement, penPhase } from "../core/pen.ts";
 import type { Camera, Project, VectorElement } from "../core/types.ts";
 import { cameraAt, subtitleAt } from "../core/timing.ts";
 
@@ -23,7 +24,44 @@ const SANS = '"WenQuanYi Micro Hei", "PingFang SC", "Hiragino Sans GB", "Microso
 
 const pathCache = new Map<string, SVGPathElement>();
 const fiberCache = new Map<string, HTMLCanvasElement>();
+const imageCache = new Map<string, HTMLImageElement>();
 let measureCtx: CanvasRenderingContext2D | null = null;
+
+export function preloadImages(project: Project): Promise<void> {
+  const sources = new Set<string>();
+  for (const beat of project.beats) {
+    for (const element of beat.elements) {
+      if (element.imageSrc) sources.add(element.imageSrc);
+    }
+  }
+  return Promise.all([...sources].map((src) => loadImage(src))).then(() => undefined);
+}
+
+function loadImage(src: string): Promise<void> {
+  const existing = imageCache.get(src);
+  if (existing?.complete && existing.naturalWidth > 0) return Promise.resolve();
+  const image = existing ?? new Image();
+  if (!existing) {
+    image.src = src;
+    imageCache.set(src, image);
+  }
+  if (image.complete && image.naturalWidth > 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    image.onload = () => resolve();
+    image.onerror = () => resolve();
+  });
+}
+
+function cachedImage(src: string): HTMLImageElement | null {
+  const image = imageCache.get(src);
+  if (image?.complete && image.naturalWidth > 0) return image;
+  if (!image) {
+    const created = new Image();
+    created.src = src;
+    imageCache.set(src, created);
+  }
+  return null;
+}
 
 function measureInk(font: string, text: string): number {
   if (!measureCtx) {
@@ -155,16 +193,11 @@ export function renderFrame(
   const camera = cameraAt(project, timeMs);
   ctx.save();
   applyCamera(ctx, camera, rect, project.aspect.h / project.aspect.w);
-  let nib: { x: number; y: number } | null = null;
   for (const beat of project.beats) {
     for (const element of beat.elements) {
       const progress = elementProgress(element, timeMs);
       if (progress <= 0) continue;
       drawElement(ctx, element, progress);
-      if (progress < 1) {
-        const point = pointOnElement(element, progress);
-        if (point) nib = point;
-      }
     }
   }
   if (options.guides && options.selectedBeatId) {
@@ -173,12 +206,11 @@ export function renderFrame(
   }
   ctx.restore();
 
-  if (nib) {
-    const screen = worldToScreen(camera, rect, project.aspect.h / project.aspect.w, nib.x, nib.y);
-    ctx.beginPath();
-    ctx.fillStyle = project.accent;
-    ctx.arc(screen.x, screen.y, Math.max(4, rect.w * 0.006), 0, Math.PI * 2);
-    ctx.fill();
+  const pose = penPose(project, timeMs);
+  if (pose) {
+    const screen = worldToScreen(camera, rect, project.aspect.h / project.aspect.w, pose.x, pose.y);
+    const lift = pose.lift;
+    drawPen(ctx, screen.x - lift * 12, screen.y - lift * 28, pose.angle, pose.alpha, rect.w);
   }
   drawSubtitle(ctx, subtitleAt(project, timeMs), rect);
   ctx.restore();
@@ -226,6 +258,10 @@ function elementProgress(element: VectorElement, timeMs: number): number {
 }
 
 function drawElement(ctx: CanvasRenderingContext2D, element: VectorElement, progress: number): void {
+  if (element.kind === "image" || (element.reveal && element.reveal !== "draw")) {
+    drawImported(ctx, element, progress);
+    return;
+  }
   if (element.kind === "text") {
     drawText(ctx, element, progress);
     return;
@@ -308,6 +344,161 @@ function pointOnElement(element: VectorElement, progress: number): { x: number; 
   return null;
 }
 
+function penPose(project: Project, timeMs: number): { x: number; y: number; angle: number; alpha: number; lift: number } | null {
+  const phase = penPhase(project, timeMs);
+  if (phase.mode === "hidden") return null;
+  if (phase.mode === "draw" || phase.mode === "lift") {
+    const element = findElement(project, phase.elementId);
+    if (!element || !isStrokeElement(element)) return null;
+    const point = pointAndAngle(element, phase.mode === "lift" ? 0.99 : Math.max(0.02, phase.progress));
+    if (!point) return null;
+    return {
+      ...point,
+      alpha: phase.mode === "lift" ? 1 - phase.progress : 1,
+      lift: phase.mode === "lift" ? phase.progress : 0,
+    };
+  }
+  const fromElement = findElement(project, phase.fromElementId);
+  const toElement = findElement(project, phase.toElementId);
+  if (!fromElement || !toElement || !isStrokeElement(fromElement) || !isStrokeElement(toElement)) return null;
+  const from = pointAndAngle(fromElement, 0.99);
+  const to = pointAndAngle(toElement, 0.02);
+  if (!from || !to) return null;
+  return {
+    x: from.x + (to.x - from.x) * phase.progress,
+    y: from.y + (to.y - from.y) * phase.progress,
+    angle: lerpAngle(from.angle, to.angle, phase.progress),
+    alpha: 1,
+    lift: 0,
+  };
+}
+
+function findElement(project: Project, elementId: string): VectorElement | null {
+  for (const beat of project.beats) {
+    const element = beat.elements.find((item) => item.id === elementId);
+    if (element) return element;
+  }
+  return null;
+}
+
+function pointAndAngle(element: VectorElement, progress: number): { x: number; y: number; angle: number } | null {
+  if (element.kind === "text") {
+    const point = pointOnElement(element, progress);
+    return point ? { ...point, angle: -0.8 } : null;
+  }
+  const lengths = element.paths.map(pathLength);
+  const total = lengths.reduce((sum, length) => sum + length, 0) || 1;
+  let distance = total * Math.min(0.99, Math.max(0.01, progress));
+  for (let index = 0; index < element.paths.length; index += 1) {
+    const length = lengths[index] ?? 0;
+    const d = element.paths[index];
+    if (!d) continue;
+    if (distance <= length || index === element.paths.length - 1) {
+      try {
+        const path = svgPath(d);
+        const here = Math.max(0, Math.min(length, distance));
+        const ahead = Math.max(0, Math.min(length, here + 1.5));
+        const a = path.getPointAtLength(here);
+        const b = path.getPointAtLength(ahead);
+        const wa = localToWorld(element, a.x, a.y);
+        const wb = localToWorld(element, b.x, b.y);
+        const angle = Math.hypot(wb.x - wa.x, wb.y - wa.y) < 0.01 ? -0.8 : Math.atan2(wb.y - wa.y, wb.x - wa.x);
+        return { x: wa.x, y: wa.y, angle };
+      } catch {
+        return { x: element.x + element.width * 0.2, y: element.y + element.height * 0.8, angle: -0.8 };
+      }
+    }
+    distance -= length;
+  }
+  return null;
+}
+
+function drawPen(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, alpha: number, viewWidth: number): void {
+  if (alpha <= 0.02) return;
+  const scale = Math.max(1.35, viewWidth / 560);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = alpha;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(-58, 0);
+  ctx.lineTo(-12, 0);
+  ctx.strokeStyle = "#f7f1e4";
+  ctx.lineWidth = 16;
+  ctx.stroke();
+  ctx.strokeStyle = "#5c2c1a";
+  ctx.lineWidth = 9;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(2, 0);
+  ctx.lineTo(-14, -7);
+  ctx.lineTo(-14, 7);
+  ctx.closePath();
+  ctx.fillStyle = "#1c140f";
+  ctx.strokeStyle = "#f7f1e4";
+  ctx.lineWidth = 3;
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#e6d3a1";
+  ctx.fillRect(-22, -5.5, 4, 11);
+  ctx.restore();
+}
+
+function drawImported(ctx: CanvasRenderingContext2D, element: VectorElement, progress: number): void {
+  const image = element.imageSrc ? cachedImage(element.imageSrc) : null;
+  if (!image) return;
+  const t = easeOut(Math.min(1, Math.max(0, progress)));
+  const reveal = element.reveal === "fly" || element.reveal === "push" ? element.reveal : "fade";
+  ctx.save();
+  if (reveal === "fly") {
+    ctx.globalAlpha = Math.min(1, progress * 1.35);
+    blitImage(ctx, image, element, (1 - t) * -element.width * 0.62, (1 - t) * -element.height * 1.15, 1);
+  } else if (reveal === "push") {
+    ctx.globalAlpha = Math.min(1, progress * 1.5);
+    blitImage(ctx, image, element, (1 - t) * element.width * 0.42, 0, 0.86 + 0.14 * t);
+  } else {
+    ctx.globalAlpha = t;
+    blitImage(ctx, image, element, 0, 0, 1);
+  }
+  ctx.restore();
+}
+
+function blitImage(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  element: VectorElement,
+  dx: number,
+  dy: number,
+  scale: number,
+): void {
+  const boxW = element.width * scale;
+  const boxH = element.height * scale;
+  const boxX = element.x + dx + (element.width - boxW) / 2;
+  const boxY = element.y + dy + (element.height - boxH) / 2;
+  const aspect = image.naturalWidth / Math.max(1, image.naturalHeight);
+  const boxAspect = boxW / Math.max(1, boxH);
+  let dw = boxW;
+  let dh = boxH;
+  if (aspect > boxAspect) dh = boxW / aspect;
+  else dw = boxH * aspect;
+  ctx.drawImage(image, boxX + (boxW - dw) / 2, boxY + (boxH - dh) / 2, dw, dh);
+}
+
+function easeOut(value: number): number {
+  const t = Math.min(1, Math.max(0, value));
+  return 1 - (1 - t) ** 3;
+}
+
+function lerpAngle(from: number, to: number, progress: number): number {
+  let delta = to - from;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  return from + delta * progress;
+}
+
 function localToWorld(element: VectorElement, x: number, y: number): { x: number; y: number } {
   const sx = element.width / element.viewBox;
   const sy = element.height / element.viewBox;
@@ -337,11 +528,17 @@ function drawGuides(
 
 function drawSubtitle(ctx: CanvasRenderingContext2D, text: string, rect: Rect): void {
   if (!text) return;
-  const fontSize = Math.max(16, rect.h * 0.038);
+  const maxWidth = rect.w * 0.86;
+  const maxBlock = rect.h * 0.28;
+  let fontSize = Math.max(15, rect.h * 0.034);
   ctx.save();
   ctx.font = `500 ${fontSize}px ${SANS}`;
-  const maxWidth = rect.w * 0.84;
-  const lines = wrapText(ctx, text, maxWidth).slice(0, 2);
+  let lines = wrapText(ctx, text.replace(/\n/g, ""), maxWidth);
+  while (lines.length * fontSize * 1.35 > maxBlock && fontSize > 12) {
+    fontSize *= 0.92;
+    ctx.font = `500 ${fontSize}px ${SANS}`;
+    lines = wrapText(ctx, text.replace(/\n/g, ""), maxWidth);
+  }
   const lineHeight = fontSize * 1.35;
   const padX = fontSize * 0.7;
   const padY = fontSize * 0.42;

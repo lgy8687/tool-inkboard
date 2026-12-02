@@ -1,136 +1,229 @@
-import { getAsset } from "../assets/library.ts";
-import { makeLabel, titleFromSentences } from "./ingest.ts";
+import type { ScriptSentence } from "./ingest.ts";
+import { titleFromSentences } from "./ingest.ts";
 import { assetCatalog, completeChat, parseModelJson } from "./llm.ts";
-import { conceptsFromText, placeholderId } from "./matcher.ts";
-import type { BeatAnnotation, Concept, LlmSettings } from "./types.ts";
+import { visualsForScene, type MotifVisual } from "./motifs.ts";
+import { getAsset } from "../assets/library.ts";
+import type { AnchorCue, LlmSettings, PipelineImage, RevealKind } from "./types.ts";
 
-/** 两句都很短时并进同一个镜头，并且不连成三拍以上。 */
-export const SHORT_BEAT_CHARS = 12;
+export interface VisualSpec {
+  sentenceIndex: number;
+  phrase: string;
+  cue: AnchorCue;
+  emphasis: "primary" | "secondary";
+  assetId?: string;
+  imageSrc?: string;
+  imageName?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  reveal?: Exclude<RevealKind, "draw">;
+}
+
+export interface ScenePlan {
+  sentenceIndexes: number[];
+  visuals: VisualSpec[];
+}
 
 export interface PlanResult {
   title: string;
-  annotations: BeatAnnotation[];
+  scenes: ScenePlan[];
   generatedBy: "mock" | "llm";
   warnings: string[];
 }
 
-export function mockAnnotations(sentences: string[]): BeatAnnotation[] {
-  const annotations: BeatAnnotation[] = [];
-  for (let index = 0; index < sentences.length; index += 1) {
-    const text = sentences[index] ?? "";
-    const concepts = conceptsFromText(text);
-    let sameFrameAsPrevious = false;
-    if (index > 0) {
-      const previous = annotations[index - 1];
-      const previousText = sentences[index - 1] ?? "";
-      const previousLength = Array.from(previousText).length;
-      const length = Array.from(text).length;
-      sameFrameAsPrevious = Boolean(
-        previous &&
-          !previous.sameFrameAsPrevious &&
-          previousLength <= SHORT_BEAT_CHARS &&
-          length <= SHORT_BEAT_CHARS &&
-          previous.concepts.length + concepts.length <= 6,
-      );
+/** 空行是本地的场景边界。一段里的句子停在同一个镜头里。 */
+export function localScenes(sentences: ScriptSentence[]): ScenePlan[] {
+  const scenes: ScenePlan[] = [];
+  let paragraph = -1;
+  for (const sentence of sentences) {
+    if (!scenes.length || sentence.paragraphIndex !== paragraph) {
+      scenes.push({ sentenceIndexes: [], visuals: [] });
+      paragraph = sentence.paragraphIndex;
     }
-    annotations.push({
-      concepts,
-      label: makeLabel(text),
-      sameFrameAsPrevious,
-    });
+    scenes[scenes.length - 1]?.sentenceIndexes.push(sentence.index);
   }
-  return annotations;
+  for (const scene of scenes) {
+    const group = scene.sentenceIndexes.map((index) => sentences[index]).filter((item): item is ScriptSentence => Boolean(item));
+    scene.visuals = visualsForScene(group).map(toSpec);
+  }
+  return scenes;
 }
 
-function sanitizeConcepts(raw: unknown, text: string): Concept[] {
-  if (!Array.isArray(raw)) return conceptsFromText(text);
-  const concepts: Concept[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as { term?: unknown; hint?: unknown };
-    const hint = typeof record.hint === "string" ? record.hint.trim() : "";
-    const asset = hint ? getAsset(hint) : undefined;
-    if (!asset || asset.id === "label") continue;
-    if (concepts.some((concept) => concept.hint === asset.id)) continue;
-    const term = typeof record.term === "string" && record.term.trim() ? record.term.trim() : asset.name;
-    concepts.push({ term, hint: asset.id });
-    if (concepts.length >= 3) break;
-  }
-  if (concepts.length === 0) return conceptsFromText(text);
-  if (concepts.length === 1) {
-    const extra = conceptsFromText(text).find((concept) => concept.hint !== concepts[0]?.hint);
-    concepts.push(extra ?? { term: "占位", hint: placeholderId(text, 1) });
-  }
-  return concepts;
+function toSpec(visual: MotifVisual): VisualSpec {
+  return {
+    sentenceIndex: visual.sentenceIndex,
+    phrase: visual.phrase,
+    cue: visual.cue,
+    emphasis: visual.emphasis,
+    assetId: visual.assetId,
+  };
 }
 
-function annotationsFromModel(sentences: string[], payload: unknown): { title: string; annotations: BeatAnnotation[] } {
+/**
+ * 模型只能建议场景边界，以及把现有素材挂到原文的哪一段。
+ * 句序必须原样覆盖。短语必须是该句里的连续原文。画面标题一律丢掉。
+ */
+export function scenesFromModel(sentences: ScriptSentence[], payload: unknown): ScenePlan[] {
   if (!payload || typeof payload !== "object") throw new Error("模型 JSON 不是对象");
-  const record = payload as { title?: unknown; beats?: unknown };
-  if (!Array.isArray(record.beats) || record.beats.length !== sentences.length) {
-    const got = Array.isArray(record.beats) ? record.beats.length : 0;
-    throw new Error(`模型返回 ${got} 拍，文案是 ${sentences.length} 拍`);
+  const record = payload as { scenes?: unknown };
+  if (!Array.isArray(record.scenes)) throw new Error("模型没有返回场景");
+
+  const seen: number[] = [];
+  const scenes: ScenePlan[] = [];
+  for (const item of record.scenes) {
+    if (!item || typeof item !== "object") throw new Error("场景不是对象");
+    const rawIndexes = (item as { sentences?: unknown }).sentences;
+    if (!Array.isArray(rawIndexes) || rawIndexes.length === 0) throw new Error("场景没有原句");
+    const indexes: number[] = [];
+    for (const value of rawIndexes) {
+      if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("句序号不是整数");
+      if (value !== seen.length || value < 0 || value >= sentences.length) {
+        throw new Error("场景没有按原句顺序覆盖全文");
+      }
+      seen.push(value);
+      indexes.push(value);
+    }
+    const visuals: VisualSpec[] = [];
+    const rawVisuals = (item as { visuals?: unknown }).visuals;
+    if (Array.isArray(rawVisuals)) {
+      for (const visual of rawVisuals) {
+        const spec = visualFromModel(sentences, indexes, visual, visuals.length);
+        if (!spec) continue;
+        if (visuals.some((item) => item.assetId === spec.assetId)) continue;
+        if (visuals.length >= 2) continue;
+        visuals.push(spec);
+      }
+    }
+    scenes.push({ sentenceIndexes: indexes, visuals });
   }
-  const annotations: BeatAnnotation[] = record.beats.map((item, index) => {
-    const beat = item && typeof item === "object" ? (item as { concepts?: unknown; label?: unknown; sameFrameAsPrevious?: unknown }) : {};
-    const text = sentences[index] ?? "";
-    const labelRaw = typeof beat.label === "string" ? beat.label.trim() : "";
-    const label = Array.from(labelRaw || makeLabel(text)).slice(0, 12).join("");
-    return {
-      concepts: sanitizeConcepts(beat.concepts, text),
-      label: label || makeLabel(text),
-      sameFrameAsPrevious: index > 0 && beat.sameFrameAsPrevious === true,
-    };
-  });
-  const titleRaw = typeof record.title === "string" ? record.title.trim() : "";
-  const title = Array.from(titleRaw || titleFromSentences(sentences)).slice(0, 16).join("");
-  return { title, annotations };
+  if (seen.length !== sentences.length) {
+    throw new Error(`模型覆盖了 ${seen.length} 句，原文有 ${sentences.length} 句`);
+  }
+  return scenes;
 }
 
-const SYSTEM = `你是「墨板」的分镜助理。用户已经把文案切成节拍。你只为每一拍挑选画面，不能改写台词，不能增删节拍。
-只输出一个 JSON 对象，不要 Markdown。
-格式：{"title":"不超过16字","beats":[{"concepts":[{"term":"闹钟","hint":"clock"}],"label":"不超过12字","sameFrameAsPrevious":false}]}
-每拍 2 到 3 个概念。hint 必须是给定素材 id。没有合适素材时用 shape-circle、shape-square、shape-triangle 或 shape-diamond。
-sameFrameAsPrevious 只在这一拍和上一拍都很短、应该留在同一镜头里依次画完时为 true。第一拍必须是 false。
-不要提到任何商业白板软件的名字。`;
+function visualFromModel(sentences: ScriptSentence[], indexes: number[], visual: unknown, count: number): VisualSpec | null {
+  if (!visual || typeof visual !== "object") return null;
+  const record = visual as { sentence?: unknown; phrase?: unknown; cue?: unknown; hint?: unknown };
+  const sentenceIndex = typeof record.sentence === "number" ? record.sentence : -1;
+  if (!indexes.includes(sentenceIndex)) return null;
+  const sentence = sentences[sentenceIndex];
+  const phrase = typeof record.phrase === "string" ? record.phrase : "";
+  if (!sentence || !phrase || !sentence.text.includes(phrase)) return null;
+  const hint = typeof record.hint === "string" ? record.hint : "";
+  const asset = getAsset(hint);
+  if (!asset || asset.id === "label" || asset.kind === "text") return null;
+  return {
+    sentenceIndex,
+    phrase,
+    cue: record.cue === "at" ? "at" : "after",
+    assetId: asset.id,
+    emphasis: count === 0 ? "primary" : "secondary",
+  };
+}
 
-export async function planScript(sentences: string[], llm: LlmSettings | null): Promise<PlanResult> {
-  const fallbackTitle = titleFromSentences(sentences);
-  if (!llm?.apiKey.trim() || !llm.baseUrl.trim() || !llm.model.trim()) {
-    return {
-      title: fallbackTitle,
-      annotations: mockAnnotations(sentences),
-      generatedBy: "mock",
-      warnings: ["未配置模型密钥，已用本地规则排版。"],
-    };
+/** 用户交来的引用图只在原文里真有这些字时挂上。挂不上就跳过，不改句子。 */
+export function attachImageImports(scenes: ScenePlan[], sentences: ScriptSentence[], images: PipelineImage[]): string[] {
+  const warnings: string[] = [];
+  for (const image of images) {
+    const phrase = image.phrase.trim();
+    if (!phrase) {
+      warnings.push("有一张引用图片没有标注原文，没有放进画面。");
+      continue;
+    }
+    const sentence = sentences.find((item) => item.text.includes(phrase));
+    if (!sentence) {
+      warnings.push(`引用图片没有对上原文里的「${phrase}」，没有放进画面。`);
+      continue;
+    }
+    const scene = scenes.find((item) => item.sentenceIndexes.includes(sentence.index));
+    if (!scene) continue;
+    if (scene.visuals.some((item) => item.imageSrc && item.phrase === phrase)) continue;
+    scene.visuals.push({
+      sentenceIndex: sentence.index,
+      phrase,
+      cue: image.cue === "at" ? "at" : "after",
+      emphasis: "primary",
+      imageSrc: image.src,
+      imageName: image.name?.trim() || "引用图片",
+      imageWidth: image.width,
+      imageHeight: image.height,
+      reveal: image.reveal ?? "fly",
+    });
+    for (const visual of scene.visuals) {
+      if (!visual.imageSrc) visual.emphasis = "secondary";
+    }
   }
+  return warnings;
+}
+
+export function planFromModelOrLocal(
+  sentences: ScriptSentence[],
+  payload: unknown,
+): { scenes: ScenePlan[]; generatedBy: "mock" | "llm"; warnings: string[] } {
   try {
-    const listing = sentences.map((text, index) => `${index + 1}. ${text}`).join("\n");
-    const content = await completeChat(
-      llm,
-      [
-        { role: "system", content: SYSTEM },
-        {
-          role: "user",
-          content: `素材 id：${assetCatalog()}\n\n节拍：\n${listing}`,
-        },
-      ],
-      Math.min(8000, 700 + sentences.length * 380),
-    );
-    const parsed = annotationsFromModel(sentences, parseModelJson(content));
     return {
-      title: parsed.title,
-      annotations: parsed.annotations,
+      scenes: scenesFromModel(sentences, payload),
       generatedBy: "llm",
-      warnings: ["模型只挑选了素材。画面来自本地素材库，播放时不会再改。"],
+      warnings: ["模型只建议了场景边界和挂在原文上的素材，没有改写台词。"],
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "模型调用失败";
+    const message = error instanceof Error ? error.message : "模型结果不能用";
     return {
-      title: fallbackTitle,
-      annotations: mockAnnotations(sentences),
+      scenes: localScenes(sentences),
       generatedBy: "mock",
-      warnings: [`模型不可用，已改用本地规则。${message.slice(0, 180)}`],
+      warnings: [`模型结果不能用，已改用本地分镜。${message.slice(0, 180)}`],
     };
   }
+}
+
+const SYSTEM = `你是「墨板」的分镜助理。用户已经把原文切成句子。你不能改写、缩短、替换或增删任何字，也不能为了用上某个素材去调整措辞。
+你只做两件事：
+1. 把连续的原句收成场景。同一场景共用一个镜头，字幕仍逐句出现。一段话通常留在同一个镜头里。
+2. 决定这个场景要不要配已有素材。可以一个都不配。不是每句都要有图。
+只输出一个 JSON 对象，不要 Markdown。
+格式：{"scenes":[{"sentences":[0,1],"visuals":[{"sentence":1,"phrase":"必须是该句里的连续原文","cue":"after","hint":"clock"}]}]}
+sentences 用 0 开始的序号，按顺序覆盖每一句，每句只出现一次，不能跳，不能重排。
+phrase 必须是该句原文的连续子串。cue 只能是 "at" 或 "after"。hint 必须是给定素材 id。
+不要输出画面标题、书法字或 label。不要提到任何商业白板软件的名字。`;
+
+export async function planScript(
+  sentences: ScriptSentence[],
+  llm: LlmSettings | null,
+  images: PipelineImage[] = [],
+): Promise<PlanResult> {
+  const fallbackTitle = titleFromSentences(sentences.map((sentence) => sentence.text));
+  let scenes: ScenePlan[];
+  let generatedBy: PlanResult["generatedBy"] = "mock";
+  const warnings: string[] = [];
+
+  if (!llm?.apiKey.trim() || !llm.baseUrl.trim() || !llm.model.trim()) {
+    scenes = localScenes(sentences);
+    warnings.push("未配置模型密钥，已用本地规则按原文分镜。");
+  } else {
+    try {
+      const listing = sentences.map((sentence) => `${sentence.index}. ${sentence.text}`).join("\n");
+      const imageNote = images.length
+        ? `\n\n引用图片会按这些原文短语另挂，你不要改句子去迁就它们：${images.map((image) => image.phrase).join("、")}`
+        : "";
+      const content = await completeChat(
+        llm,
+        [
+          { role: "system", content: SYSTEM },
+          { role: "user", content: `素材 id：${assetCatalog()}\n\n原句：\n${listing}${imageNote}` },
+        ],
+        Math.min(8000, 900 + sentences.length * 220),
+      );
+      const parsed = planFromModelOrLocal(sentences, parseModelJson(content));
+      scenes = parsed.scenes;
+      generatedBy = parsed.generatedBy;
+      warnings.push(...parsed.warnings);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "模型调用失败";
+      scenes = localScenes(sentences);
+      warnings.push(`模型不可用，已改用本地分镜。${message.slice(0, 180)}`);
+    }
+  }
+
+  warnings.push(...attachImageImports(scenes, sentences, images));
+  return { title: fallbackTitle, scenes, generatedBy, warnings };
 }

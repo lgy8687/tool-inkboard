@@ -14,6 +14,7 @@ interface ElementPanelProps {
   onReplace: (elementId: string, assetId: string) => void;
   onResize: (elementId: string, width: number) => void;
   onRelayout: () => void;
+  onInsertImage: () => void;
 }
 
 export const ElementPanel = memo(function ElementPanel({
@@ -24,6 +25,7 @@ export const ElementPanel = memo(function ElementPanel({
   onReplace,
   onResize,
   onRelayout,
+  onInsertImage,
 }: ElementPanelProps) {
   const beat = project.beats.find((item) => item.id === beatId) ?? null;
   const shared = beat ? project.beats.filter((item) => item.cameraGroupId === beat.cameraGroupId).length > 1 : false;
@@ -41,19 +43,27 @@ export const ElementPanel = memo(function ElementPanel({
     <aside className="flex h-80 min-h-0 flex-col border-t border-border bg-card lg:h-full lg:border-t-0 lg:border-l">
       <div className="space-y-1 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-medium">本拍元素</h2>
-          <Button variant="ghost" size="sm" onClick={onRelayout} disabled={!beat}>
-            重新排版
-          </Button>
+          <h2 className="text-sm font-medium">这一句</h2>
+          <div className="flex gap-1">
+            <Button variant="ghost" size="sm" onClick={onInsertImage} disabled={!beat}>
+              插入图片
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onRelayout} disabled={!beat}>
+              重新排版
+            </Button>
+          </div>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          拖动画布上的框可以挪位置。替换只改这一笔。
-          {shared ? " 这一拍和相邻短句共用镜头，画完不会推镜头。" : ""}
+          字幕就是这一句原文。笔画跟笔走，引用图片飞入或淡入，不会被描出来。
+          {shared ? " 这一句和同段的其他句子共用镜头。" : ""}
         </p>
       </div>
       {beat ? (
         <ScrollArea className="min-h-0 flex-1">
           <ul className="space-y-2 px-3 pb-4">
+            {beat.elements.length === 0 ? (
+              <li className="px-1 text-sm leading-relaxed text-muted-foreground">这一句只出字幕。需要的话可以插入图片，挂在原文的某几个字上。</li>
+            ) : null}
             {beat.elements.map((element, index) => (
               <li key={element.id}>
                 <ElementCard
@@ -70,7 +80,7 @@ export const ElementPanel = memo(function ElementPanel({
           </ul>
         </ScrollArea>
       ) : (
-        <p className="px-3 text-sm text-muted-foreground">先在左边点一拍。</p>
+        <p className="px-3 text-sm text-muted-foreground">先在左边点一句。</p>
       )}
     </aside>
   );
@@ -100,7 +110,13 @@ function ElementCard({
         <span className="min-w-0">
           <span className="block text-sm">{index + 1}. {element.name}</span>
           <span className="block truncate text-xs text-muted-foreground">
-            {element.kind === "text" ? element.text : element.assetId}
+            {element.kind === "text"
+              ? element.text
+              : element.anchor
+                ? `${element.anchor.phrase}${element.anchor.cue === "at" ? "时出现" : "之后出现"}`
+                : element.kind === "image"
+                  ? "引用图片"
+                  : element.assetId}
           </span>
         </span>
       </button>
@@ -110,6 +126,7 @@ function ElementCard({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
+            {element.kind === "image" ? <SelectItem value={element.assetId}>{element.name}</SelectItem> : null}
             <SelectItem value="label">文字</SelectItem>
             {categories.map(([category, assets]) => (
               <SelectGroup key={category}>
@@ -127,7 +144,7 @@ function ElementCard({
           <span className="w-8 text-[11px] text-muted-foreground">大小</span>
           <Slider
             min={72}
-            max={420}
+            max={element.kind === "image" ? 680 : 420}
             step={4}
             value={[element.width]}
             onValueChange={(value) => onResize(value[0] ?? element.width)}
@@ -140,6 +157,9 @@ function ElementCard({
 }
 
 function Thumbnail({ element }: { element: VectorElement }) {
+  if (element.kind === "image" && element.imageSrc) {
+    return <img src={element.imageSrc} alt="" className="size-10 shrink-0 rounded-md bg-background object-contain" />;
+  }
   if (element.kind === "text") {
     return (
       <span className="grid size-10 shrink-0 place-items-center rounded-md bg-background font-brush text-lg text-foreground">

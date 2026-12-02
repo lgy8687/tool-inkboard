@@ -1,74 +1,146 @@
+import { elementsBounds } from "./layout.ts";
 import type { Beat, Camera, CameraGroup, Project, VectorElement } from "./types.ts";
 
 export const LEAD_MS = 420;
 export const TRANSITION_MS = 880;
 export const PAUSE_MS = 520;
+export const IN_SCENE_PAUSE_MS = 280;
 export const TAIL_MS = 640;
-const MIN_ELEMENT_MS = 420;
+export const LIFT_GAP_MS = 200;
+export const NUDGE_MS = 520;
 
 export function speakMs(text: string): number {
   const count = Array.from(text.replace(/\s/g, "")).length;
-  return clamp(count * 230, 1600, 9000);
+  return clamp(count * 230, 1400, 9000);
 }
 
-function elementWeight(element: VectorElement): number {
+function isStroke(element: VectorElement): boolean {
+  if (element.kind === "image") return false;
+  if ((element.reveal ?? "draw") !== "draw") return false;
+  if (element.kind === "text") return Boolean(element.text);
+  return element.paths.length > 0;
+}
+
+function revealDuration(element: VectorElement): number {
+  const reveal = element.reveal ?? "draw";
+  if (reveal === "fade") return 720;
+  if (reveal === "fly") return 880;
+  if (reveal === "push") return 800;
   if (element.kind === "text") {
-    return 0.8 + Array.from(element.text ?? "").length * 0.16;
+    return clamp(480 + Array.from(element.text ?? "").length * 140, 700, 2800);
   }
   const ink = element.paths.reduce((total, path) => total + path.length, 0);
-  return 1.1 + ink / 90;
+  return clamp(680 + ink / 8, 820, 2800);
 }
 
-export function applyTiming(beats: Beat[]): number {
+function cueFraction(beat: Beat, element: VectorElement): number {
+  if (!element.anchor || typeof beat.start !== "number" || typeof beat.end !== "number") return 0.12;
+  const span = Math.max(1, beat.end - beat.start);
+  const point = element.anchor.cue === "at" ? element.anchor.start : element.anchor.end;
+  return clamp((point - beat.start) / span, 0, 0.92);
+}
+
+export function applyTiming(beats: Beat[], groups: CameraGroup[]): number {
   let time = 0;
   let previousGroup: string | null = null;
-  for (const beat of beats) {
+  let previousStrokeEnd = -1_000_000;
+
+  for (let index = 0; index < beats.length; index += 1) {
+    const beat = beats[index];
+    if (!beat) continue;
     const enteredGroup = beat.cameraGroupId !== previousGroup;
     beat.cameraStartMs = time;
-    if (previousGroup === null) {
-      time += LEAD_MS;
-    } else if (enteredGroup) {
-      time += TRANSITION_MS;
-    }
+    if (previousGroup === null) time += LEAD_MS;
+    else if (enteredGroup) time += TRANSITION_MS;
     beat.drawStartMs = time;
-    const weights = beat.elements.map(elementWeight);
-    const weightSum = weights.reduce((total, weight) => total + weight, 0) || 1;
-    const totalDraw = Math.max(speakMs(beat.text), MIN_ELEMENT_MS * Math.max(1, beat.elements.length));
-    for (let index = 0; index < beat.elements.length; index += 1) {
-      const element = beat.elements[index];
-      if (!element) continue;
-      const duration = Math.max(MIN_ELEMENT_MS, Math.round((totalDraw * (weights[index] ?? 1)) / weightSum));
-      element.drawStartMs = time;
-      element.drawEndMs = time + duration;
-      time = element.drawEndMs;
+
+    const speak = speakMs(beat.text);
+    const spokenEnd = time + speak;
+    const ordered = [...beat.elements].sort((a, b) => cueFraction(beat, a) - cueFraction(beat, b));
+    for (const element of ordered) {
+      let start = time + Math.round(cueFraction(beat, element) * speak);
+      if (isStroke(element) && start < previousStrokeEnd + LIFT_GAP_MS) {
+        start = previousStrokeEnd + LIFT_GAP_MS;
+      }
+      element.drawStartMs = start;
+      element.drawEndMs = start + revealDuration(element);
+      if (isStroke(element)) previousStrokeEnd = element.drawEndMs;
     }
-    beat.drawEndMs = time;
-    beat.pauseMs = PAUSE_MS;
-    time += PAUSE_MS;
+
+    const lastEnd = beat.elements.reduce((max, element) => Math.max(max, element.drawEndMs), spokenEnd);
+    beat.drawEndMs = lastEnd;
+    const next = beats[index + 1];
+    const moreInScene = Boolean(next && next.cameraGroupId === beat.cameraGroupId);
+    beat.pauseMs = moreInScene ? IN_SCENE_PAUSE_MS : PAUSE_MS;
+    time = beat.drawEndMs + beat.pauseMs;
     previousGroup = beat.cameraGroupId;
   }
+
+  applyCameraNudges(beats, groups);
   return time + TAIL_MS;
+}
+
+/** 同一镜头里后进来的元素，只把景别轻轻拉开，不另起一张。 */
+export function applyCameraNudges(beats: Beat[], groups: CameraGroup[]): void {
+  for (const group of groups) {
+    const elements = group.beatIds.flatMap((beatId) => beats.find((beat) => beat.id === beatId)?.elements ?? []);
+    group.introCamera = undefined;
+    group.widenAtMs = undefined;
+    if (elements.length < 2) continue;
+    const firstStart = Math.min(...elements.map((element) => element.drawStartMs));
+    const later = elements.filter((element) => element.drawStartMs > firstStart + 180);
+    if (later.length === 0) continue;
+    const early = elements.filter((element) => element.drawStartMs <= firstStart + 180);
+    const earlyBounds = elementsBounds(early);
+    if (!earlyBounds) continue;
+    const earlyCx = earlyBounds.x + earlyBounds.w / 2;
+    const earlyCy = earlyBounds.y + earlyBounds.h / 2;
+    const final = group.camera;
+    group.introCamera = {
+      cx: final.cx + (earlyCx - final.cx) * 0.28,
+      cy: final.cy + (earlyCy - final.cy) * 0.28,
+      viewWidth: final.viewWidth * 0.92,
+    };
+    group.widenAtMs = Math.min(...later.map((element) => element.drawStartMs));
+  }
 }
 
 export function cameraOf(groups: CameraGroup[], beat: Beat): Camera {
   return groups.find((group) => group.id === beat.cameraGroupId)?.camera ?? { cx: 0, cy: 0, viewWidth: 1280 };
 }
 
+export function cameraHeld(group: CameraGroup, timeMs: number): Camera {
+  if (!group.introCamera || group.widenAtMs === undefined) return group.camera;
+  if (timeMs <= group.widenAtMs) return group.introCamera;
+  const end = group.widenAtMs + NUDGE_MS;
+  if (timeMs >= end) return group.camera;
+  const progress = easeInOut((timeMs - group.widenAtMs) / NUDGE_MS);
+  return {
+    cx: lerp(group.introCamera.cx, group.camera.cx, progress),
+    cy: lerp(group.introCamera.cy, group.camera.cy, progress),
+    viewWidth: lerp(group.introCamera.viewWidth, group.camera.viewWidth, progress),
+  };
+}
+
 export function cameraAt(project: Project, timeMs: number): Camera {
   const beats = project.beats;
   const first = beats[0];
   if (!first) return { cx: 0, cy: 0, viewWidth: 1280 };
-  if (timeMs <= first.drawStartMs) return cameraOf(project.cameraGroups, first);
+  const held = (beat: Beat, time: number) => {
+    const group = project.cameraGroups.find((item) => item.id === beat.cameraGroupId);
+    return group ? cameraHeld(group, time) : { cx: 0, cy: 0, viewWidth: 1280 };
+  };
+  if (timeMs <= first.drawStartMs) return held(first, timeMs);
 
   for (let index = 0; index < beats.length; index += 1) {
     const beat = beats[index];
     const next = beats[index + 1];
     if (!beat) break;
-    if (!next || timeMs < next.cameraStartMs) return cameraOf(project.cameraGroups, beat);
+    if (!next || timeMs < next.cameraStartMs) return held(beat, timeMs);
     if (timeMs < next.drawStartMs) {
-      const from = cameraOf(project.cameraGroups, beat);
-      const to = cameraOf(project.cameraGroups, next);
-      if (beat.cameraGroupId === next.cameraGroupId) return to;
+      if (beat.cameraGroupId === next.cameraGroupId) return held(next, timeMs);
+      const from = held(beat, beat.drawEndMs);
+      const to = held(next, next.drawStartMs);
       const span = Math.max(1, next.drawStartMs - next.cameraStartMs);
       const progress = easeInOut((timeMs - next.cameraStartMs) / span);
       return {
@@ -79,13 +151,13 @@ export function cameraAt(project: Project, timeMs: number): Camera {
     }
   }
   const last = beats[beats.length - 1];
-  return last ? cameraOf(project.cameraGroups, last) : { cx: 0, cy: 0, viewWidth: 1280 };
+  return last ? held(last, timeMs) : { cx: 0, cy: 0, viewWidth: 1280 };
 }
 
 export function beatAt(project: Project, timeMs: number): Beat | null {
   let current: Beat | null = project.beats[0] ?? null;
   for (const beat of project.beats) {
-    if (timeMs >= beat.cameraStartMs) current = beat;
+    if (timeMs + 0.001 >= beat.drawStartMs) current = beat;
     else break;
   }
   return current;

@@ -14,7 +14,11 @@
 
 ## 字体
 
-画面上的短词用马善政毛笔楷书，SIL Open Font License 1.1，通过依赖 `@fontsource/ma-shan-zheng` 引入。界面正文用系统里的中文黑体。
+用户显式放上画面的文字可以用马善政毛笔楷书，SIL Open Font License 1.1，通过依赖 `@fontsource/ma-shan-zheng` 引入。流水线不会自动在纸上写标题。界面和底部字幕用系统里的中文黑体。
+
+## 示例文章里的引用图
+
+`examples/article-assets/那张图.jpg` 是公众号文章《一百个网约车司机九十九个说不挣钱，为啥还天天出车》里的一张字卡，只给 `examples/跑车大喇叭-不挣钱.json` 使用。同一份像素也嵌在这个项目的 `imageSrc` 里。它不是素材库里的笔画，播放时飞入，不会被描出来。
 
 ## 看过、但没有导入的图标
 

@@ -1,57 +1,58 @@
 import { describe, expect, it } from "vitest";
+import savedProjectText from "../../examples/跑车大喇叭-不挣钱.json?raw";
 import { LIBRARY, getAsset } from "../assets/library.ts";
-import { splitScript } from "./ingest.ts";
+import { ARTICLE_SCRIPT, ARTICLE_SOURCE, ARTICLE_TITLE } from "./article.ts";
+import { captionsMatchScript, splitScript, splitSentences } from "./ingest.ts";
 import { buildChatBody, chatCompletionsUrl, shouldDisableThinking } from "./llm.ts";
 import { outputSize } from "./layout.ts";
-import { conceptsFromText } from "./matcher.ts";
+import { penPhase } from "./pen.ts";
+import { planFromModelOrLocal, scenesFromModel } from "./planner.ts";
 import { runPipeline } from "./orchestrator.ts";
 import { DEFAULT_PAPER_ID, INK_COLORS, PAPER_PRESETS, paperPreset, resolvePaper } from "./palette.ts";
-import { moveElement, replaceElement, setPaper } from "./project.ts";
+import { insertImage, moveElement, replaceElement, setPaper } from "./project.ts";
 import { SAMPLE_SCRIPT } from "./sample.ts";
 import { cameraAt } from "./timing.ts";
+import type { VectorElement } from "./types.ts";
 
-describe("文案切拍", () => {
-  it("按句号和换行切开，逗号留在同一拍", () => {
+const TINY_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+describe("文案切句", () => {
+  it("按句号和换行切开，逗号留在同一句", () => {
     expect(splitScript("先写下来，再去做。\n\n然后休息。")).toEqual(["先写下来，再去做。", "然后休息。"]);
   });
 });
 
 describe("本地流水线", () => {
-  it("示例文案变成多拍、每拍多个矢量元素", async () => {
+  it("示例文案保持原文，字幕按句，同一段共用镜头", async () => {
     const project = await runPipeline(SAMPLE_SCRIPT, { llm: null });
     expect(project.generatedBy).toBe("mock");
+    expect(project.script).toBe(SAMPLE_SCRIPT);
+    expect(captionsMatchScript(project.script, project.beats)).toBe(true);
     expect(project.beats.length).toBeGreaterThan(5);
     expect(project.cameraGroups.length).toBeGreaterThan(1);
-    expect(project.cameraGroups.some((group) => group.beatIds.length === 2)).toBe(true);
-
-    for (const beat of project.beats) {
-      expect(beat.elements.length).toBeGreaterThanOrEqual(2);
-      expect(beat.elements.some((element) => element.kind === "text")).toBe(true);
-      expect(beat.elements.some((element) => element.kind !== "text" && element.paths.length > 0)).toBe(true);
-    }
+    expect(project.cameraGroups.some((group) => group.beatIds.length >= 2)).toBe(true);
+    expect(project.beats.every((beat) => isOneSentence(beat.text))).toBe(true);
+    expect(project.beats.every((beat) => beat.elements.every((element) => element.kind !== "text"))).toBe(true);
+    expect(project.beats.some((beat) => beat.elements.length === 0)).toBe(true);
+    expect(project.beats.some((beat) => beat.elements.some((element) => element.reveal === "draw" && element.paths.length > 0))).toBe(true);
 
     let cursor = 0;
     for (const beat of project.beats) {
-      expect(beat.cameraStartMs).toBeGreaterThanOrEqual(cursor === 0 ? 0 : 0);
       expect(beat.drawStartMs).toBeGreaterThanOrEqual(beat.cameraStartMs);
-      let drawCursor = beat.drawStartMs;
       for (const element of beat.elements) {
-        expect(element.drawStartMs).toBeGreaterThanOrEqual(drawCursor);
         expect(element.drawEndMs).toBeGreaterThan(element.drawStartMs);
-        drawCursor = element.drawEndMs;
+        if (element.anchor) {
+          expect(project.script.slice(element.anchor.start, element.anchor.end)).toBe(element.anchor.phrase);
+          expect(beat.text.includes(element.anchor.phrase)).toBe(true);
+        }
       }
-      cursor = beat.drawEndMs;
+      cursor = Math.max(cursor, beat.drawEndMs);
     }
     expect(project.durationMs).toBeGreaterThan(cursor);
-
-    for (let index = 1; index < project.cameraGroups.length; index += 1) {
-      const previous = project.cameraGroups[index - 1];
-      const current = project.cameraGroups[index];
-      expect(current?.camera.cx).toBeGreaterThan(previous?.camera.cx ?? 0);
-    }
   });
 
-  it("同一镜头里的两拍之间不移动摄影机", async () => {
+  it("同一镜头里的两句之间不移动摄影机", async () => {
     const project = await runPipeline(SAMPLE_SCRIPT, { llm: null });
     const group = project.cameraGroups.find((item) => item.beatIds.length > 1);
     expect(group).toBeTruthy();
@@ -67,7 +68,7 @@ describe("本地流水线", () => {
     expect(after.viewWidth).toBeCloseTo(before.viewWidth);
   });
 
-  it("换镜头时摄影机停在两帧之间", async () => {
+  it("换镜头时摄影机停在两帧之间，上一景还会露在边上", async () => {
     const project = await runPipeline(SAMPLE_SCRIPT, { llm: null });
     const nextGroup = project.cameraGroups[1];
     const beat = project.beats.find((item) => item.cameraGroupId === nextGroup?.id);
@@ -79,21 +80,47 @@ describe("本地流水线", () => {
     const from = project.cameraGroups[0]?.camera.cx ?? 0;
     expect(camera.cx).toBeGreaterThan(Math.min(from, nextGroup.camera.cx));
     expect(camera.cx).toBeLessThan(Math.max(from, nextGroup.camera.cx));
+
+    const previous = elementsInGroup(project, project.cameraGroups[0]?.id ?? "");
+    const viewLeft = nextGroup.camera.cx - nextGroup.camera.viewWidth / 2;
+    const viewRight = nextGroup.camera.cx + nextGroup.camera.viewWidth / 2;
+    const viewHeight = nextGroup.camera.viewWidth * (project.aspect.h / project.aspect.w);
+    const viewTop = nextGroup.camera.cy - viewHeight / 2;
+    const viewBottom = nextGroup.camera.cy + viewHeight / 2;
+    const peeked = previous.some(
+      (element) =>
+        element.x < viewRight &&
+        element.x + element.width > viewLeft &&
+        element.y < viewBottom &&
+        element.y + element.height > viewTop,
+    );
+    expect(peeked).toBe(true);
+  });
+
+  it("同一场景里的元素不是从左到右排成一行", async () => {
+    const project = await runPipeline(ARTICLE_SCRIPT, { llm: null, title: ARTICLE_TITLE });
+    const composed = project.cameraGroups
+      .map((group) => elementsInGroup(project, group.id))
+      .find((elements) => elements.length >= 2);
+    expect(composed).toBeTruthy();
+    if (!composed) return;
+    expect(isLeftToRightRow(composed)).toBe(false);
+    const heights = composed.map((element) => element.height);
+    expect(Math.max(...heights) - Math.min(...heights)).toBeGreaterThan(24);
   });
 
   it("替换和移动只改那一个元素", async () => {
     const project = await runPipeline(SAMPLE_SCRIPT, { llm: null });
-    const beat = project.beats[0];
+    const beat = project.beats.find((item) => item.elements.some((element) => element.kind !== "text"));
     const element = beat?.elements.find((item) => item.kind !== "text");
     expect(beat && element).toBeTruthy();
     if (!beat || !element) return;
     const replaced = replaceElement(project, beat.id, element.id, "star");
-    const next = replaced.beats[0]?.elements.find((item) => item.id === element.id);
+    const next = replaced.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === element.id);
     expect(next?.assetId).toBe("star");
     expect(next?.paths.length).toBeGreaterThan(0);
-    expect(replaced.beats[1]?.elements.map((item) => item.assetId)).toEqual(project.beats[1]?.elements.map((item) => item.assetId));
     const moved = moveElement(replaced, beat.id, element.id, 40, 80, true);
-    const placed = moved.beats[0]?.elements.find((item) => item.id === element.id);
+    const placed = moved.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === element.id);
     expect(placed?.x).toBe(40);
     expect(placed?.y).toBe(80);
   });
@@ -123,16 +150,150 @@ describe("本地流水线", () => {
     const cross = project.beats.flatMap((beat) => beat.elements).find((element) => element.assetId === "cross");
     expect(check?.stroke).toBe(INK_COLORS.check);
     expect(cross?.stroke).toBe(INK_COLORS.cross);
-    expect(check?.paths.length).toBeGreaterThan(0);
-    expect(cross?.paths.length).toBeGreaterThan(0);
-    const beat = project.beats[0];
-    const element = beat?.elements.find((item) => item.kind !== "text");
+    expect(check?.reveal).toBe("draw");
+    expect(cross?.reveal).toBe("draw");
+    const beat = project.beats.find((item) => item.elements.some((element) => element.assetId === "check"));
+    const element = beat?.elements.find((item) => item.assetId === "check");
     expect(beat && element).toBeTruthy();
     if (!beat || !element) return;
     const starred = replaceElement(project, beat.id, element.id, "star");
-    expect(starred.beats[0]?.elements.find((item) => item.id === element.id)?.stroke).toBe(INK_COLORS.star);
-    const marked = replaceElement(starred, beat.id, element.id, "cross");
-    expect(marked.beats[0]?.elements.find((item) => item.id === element.id)?.stroke).toBe(INK_COLORS.cross);
+    expect(starred.beats.find((item) => item.id === beat.id)?.elements.find((item) => item.id === element.id)?.stroke).toBe(
+      INK_COLORS.star,
+    );
+  });
+
+  it("笔画播放时笔跟着走，画完抬起，换镜头时走向下一笔", async () => {
+    const project = await runPipeline(SAMPLE_SCRIPT, { llm: null });
+    const stroke = project.beats.flatMap((beat) => beat.elements).find((element) => element.reveal === "draw" && element.paths.length > 0);
+    expect(stroke).toBeTruthy();
+    if (!stroke) return;
+    const drawing = penPhase(project, (stroke.drawStartMs + stroke.drawEndMs) / 2);
+    expect(drawing.mode).toBe("draw");
+    if (drawing.mode === "draw") expect(drawing.elementId).toBe(stroke.id);
+    const lifted = penPhase(project, stroke.drawEndMs + 80);
+    expect(lifted.mode).toBe("lift");
+
+    const entrance = project.beats.find((beat, index) => {
+      const previous = project.beats[index - 1];
+      return previous && previous.cameraGroupId !== beat.cameraGroupId && beat.drawStartMs > beat.cameraStartMs;
+    });
+    expect(entrance).toBeTruthy();
+    if (!entrance) return;
+    const walking = penPhase(project, (entrance.cameraStartMs + entrance.drawStartMs) / 2);
+    expect(walking.mode).toBe("walk");
+  });
+});
+
+describe("文章原文", () => {
+  it("不改字，字幕按句，那张图用非描边方式进入同一镜头", async () => {
+    const project = await runPipeline(ARTICLE_SCRIPT, {
+      llm: null,
+      title: ARTICLE_TITLE,
+      source: ARTICLE_SOURCE,
+      images: [
+        {
+          src: TINY_PNG,
+          name: "那张图",
+          phrase: "那张图",
+          reveal: "fly",
+          cue: "after",
+          width: 720,
+          height: 305,
+        },
+      ],
+    });
+    expect(project.script).toBe(ARTICLE_SCRIPT);
+    expect(project.script.includes("窟窿")).toBe(true);
+    expect(project.script.includes("好歹")).toBe(true);
+    expect(project.script.includes("窟隆")).toBe(false);
+    expect(project.script.includes("好歰")).toBe(false);
+    expect(captionsMatchScript(project.script, project.beats)).toBe(true);
+    expect(project.beats.every((beat) => isOneSentence(beat.text))).toBe(true);
+    expect(project.beats.every((beat) => beat.elements.every((element) => element.kind !== "text"))).toBe(true);
+    expect(project.paperId).toBe("rough");
+    expect(project.title).toBe(ARTICLE_TITLE);
+
+    const figureBeat = project.beats.find((beat) => beat.text.includes("那张图"));
+    expect(figureBeat).toBeTruthy();
+    const image = figureBeat?.elements.find((element) => element.kind === "image");
+    expect(image?.reveal).toBe("fly");
+    expect(image?.reveal).not.toBe("draw");
+    expect(image?.paths).toEqual([]);
+    expect(image?.anchor?.phrase).toBe("那张图");
+    expect(image?.anchor?.cue).toBe("after");
+    expect(image && figureBeat && image.drawStartMs).toBeGreaterThan(figureBeat?.drawStartMs ?? 0);
+
+    const group = project.cameraGroups.find((item) => item.id === figureBeat?.cameraGroupId);
+    expect(group && group.beatIds.length).toBeGreaterThan(1);
+    const passage = (group?.beatIds ?? []).map((id) => project.beats.find((beat) => beat.id === id)?.text ?? "");
+    expect(passage.some((text) => text.includes("一头扎进来"))).toBe(true);
+    expect(passage.every((text) => project.script.includes(text))).toBe(true);
+
+    const daily = project.beats.find((beat) => beat.text === "能日结。");
+    expect(daily?.elements).toEqual([]);
+    const closing = project.cameraGroups.find((item) => item.beatIds.includes(daily?.id ?? ""));
+    expect(closing && closing.beatIds.length).toBeGreaterThan(1);
+
+    const duringImage = image ? penPhase(project, (image.drawStartMs + image.drawEndMs) / 2) : null;
+    expect(duringImage?.mode === "draw" && duringImage.elementId === image?.id).toBe(false);
+    if (figureBeat) {
+      const previous = project.beats[figureBeat.index - 1];
+      if (previous && previous.cameraGroupId !== figureBeat.cameraGroupId) {
+        expect(penPhase(project, (figureBeat.cameraStartMs + figureBeat.drawStartMs) / 2).mode).toBe("hidden");
+      }
+    }
+  });
+
+  it("编辑器插入的图片按原文挂上，并且不是描边", async () => {
+    const script = "提到50%的时候看这张图。";
+    const project = await runPipeline(script, { llm: null });
+    const beat = project.beats[0];
+    expect(beat).toBeTruthy();
+    if (!beat) return;
+    expect(insertImage(project, beat.id, { src: TINY_PNG, phrase: "没有这句" })).toBe(project);
+    const next = insertImage(project, beat.id, {
+      src: TINY_PNG,
+      phrase: "50%",
+      reveal: "push",
+      width: 8,
+      height: 8,
+    });
+    expect(next.script).toBe(script);
+    const image = next.beats[0]?.elements.find((element) => element.kind === "image");
+    expect(image?.reveal).toBe("push");
+    expect(image?.paths).toEqual([]);
+    expect(image?.anchor?.phrase).toBe("50%");
+    expect(image?.anchor?.cue).toBe("after");
+    expect(next.cameraGroups).toHaveLength(project.cameraGroups.length);
+  });
+});
+
+describe("模型不能改写原文", () => {
+  it("短语对不上、标题类素材会被丢掉，句序错了就退回本地", () => {
+    const sentences = splitSentences("先打勾。再打叉。");
+    const scenes = scenesFromModel(sentences, {
+      title: "改写后的标题",
+      scenes: [
+        {
+          sentences: [0, 1],
+          text: "改写了的句子",
+          visuals: [
+            { sentence: 0, phrase: "打勾", cue: "after", hint: "check", label: "改写了" },
+            { sentence: 1, phrase: "不存在的词", hint: "cross" },
+            { sentence: 1, phrase: "打叉", hint: "label" },
+            { sentence: 1, phrase: "打叉", hint: "cross", cue: "at" },
+          ],
+        },
+      ],
+    });
+    expect(JSON.stringify(scenes)).not.toContain("改写");
+    expect(scenes[0]?.visuals.map((item) => item.assetId)).toEqual(["check", "cross"]);
+    expect(scenes[0]?.visuals[1]?.cue).toBe("at");
+    expect(scenes[0]?.sentenceIndexes).toEqual([0, 1]);
+
+    const fallback = planFromModelOrLocal(sentences, { scenes: [{ sentences: [1, 0], visuals: [] }] });
+    expect(fallback.generatedBy).toBe("mock");
+    expect(fallback.scenes.flatMap((scene) => scene.sentenceIndexes)).toEqual([0, 1]);
   });
 });
 
@@ -202,17 +363,72 @@ describe("素材库", () => {
     expect(getAsset("cross")?.stroke).toBe(INK_COLORS.cross);
     expect(getAsset("cross")?.name).toBe("打叉");
   });
+});
 
-  it("汽车、房子、书和日常名词能对上素材", () => {
-    expect(conceptsFromText("汽车停在大楼旁边").map((item) => item.hint)).toEqual(["car", "building"]);
-    expect(conceptsFromText("骑上自行车，读一本书").map((item) => item.hint)).toEqual(["bicycle", "book"]);
-    expect(conceptsFromText("笔记本电脑放在书架上").map((item) => item.hint)).toEqual(["laptop", "bookshelf"]);
-    expect(conceptsFromText("回家打开一本书").map((item) => item.hint)).toEqual(
-      expect.arrayContaining(["home", "book"]),
-    );
-    expect(conceptsFromText("打勾通过，打叉不行").map((item) => item.hint)).toEqual(
-      expect.arrayContaining(["check", "cross"]),
-    );
-    expect(conceptsFromText("公共汽车到了学校").map((item) => item.hint)).toEqual(["bus", "school"]);
+describe("示例项目", () => {
+  it("仓库里的文章项目保持原文、糙纸和飞入的引用图", () => {
+    const saved = JSON.parse(savedProjectText) as {
+      script: string;
+      title: string;
+      paperId: string;
+      source: string;
+      beats: Array<{ text: string; elements: Array<{ kind: string; reveal?: string; paths: string[]; imageSrc?: string; anchor?: { phrase: string } }> }>;
+      cameraGroups: Array<{ beatIds: string[] }>;
+    };
+    expect(saved.script).toBe(ARTICLE_SCRIPT);
+    expect(saved.title).toBe(ARTICLE_TITLE);
+    expect(saved.paperId).toBe("rough");
+    expect(saved.source).toBe(ARTICLE_SOURCE);
+    expect(saved.beats.every((beat) => beat.elements.every((element) => element.kind !== "text"))).toBe(true);
+    const image = saved.beats.flatMap((beat) => beat.elements).find((element) => element.kind === "image");
+    expect(image?.reveal).toBe("fly");
+    expect(image?.paths).toEqual([]);
+    expect(image?.anchor?.phrase).toBe("那张图");
+    expect(image?.imageSrc?.startsWith("data:image/jpeg;base64,")).toBe(true);
+    const bytes = decodeBase64(image?.imageSrc?.split(",")[1] ?? "");
+    expect(bytes[0]).toBe(0xff);
+    expect(bytes[1]).toBe(0xd8);
+    expect(saved.cameraGroups.some((group) => group.beatIds.length >= 2)).toBe(true);
   });
 });
+
+function decodeBase64(data: string): Uint8Array {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function isOneSentence(text: string): boolean {
+  const enders = text.match(/[。！？!?；;]/gu) ?? [];
+  if (enders.length === 0) return true;
+  return enders.length === 1 && /[。！？!?；;]$/u.test(text);
+}
+
+function elementsInGroup(project: Awaited<ReturnType<typeof runPipeline>>, groupId: string): VectorElement[] {
+  const group = project.cameraGroups.find((item) => item.id === groupId);
+  if (!group) return [];
+  return group.beatIds.flatMap((beatId) => project.beats.find((beat) => beat.id === beatId)?.elements ?? []);
+}
+
+function isLeftToRightRow(elements: VectorElement[]): boolean {
+  const centers = elements.map((element) => ({
+    x: element.x + element.width / 2,
+    y: element.y + element.height / 2,
+    height: element.height,
+  }));
+  const ys = centers.map((center) => center.y);
+  const spread = Math.max(...ys) - Math.min(...ys);
+  const avgH = centers.reduce((total, center) => total + center.height, 0) / centers.length;
+  if (spread > avgH * 0.45) return false;
+  const sorted = [...elements].sort((a, b) => a.x - b.x);
+  const gaps: number[] = [];
+  for (let index = 1; index < sorted.length; index += 1) {
+    const previous = sorted[index - 1];
+    const current = sorted[index];
+    if (!previous || !current) continue;
+    gaps.push(current.x - (previous.x + previous.width));
+  }
+  if (gaps.length === 0) return false;
+  return Math.max(...gaps) - Math.min(...gaps) < 24;
+}
