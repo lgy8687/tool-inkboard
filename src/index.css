@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --font-sans: "WenQuanYi Micro Hei", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+
+:root {
+  --background: #e7dcc8;
+  --foreground: #241c16;
+  --card: #fbf7f0;
+  --card-foreground: #241c16;
+  --primary: #a33b32;
+  --primary-foreground: #fbf6ee;
+  --secondary: #efe4d2;
+  --secondary-foreground: #241c16;
+  --muted: #efe4d2;
+  --muted-foreground: #6d5e4e;
+  --border: #ddcfb8;
+  --input: #ddcfb8;
+  --ring: #a33b32;
+  --radius: 0.7rem;
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+.font-brush {
+  font-family: "Ma Shan Zheng", "KaiTi", "STKaiti", "Songti SC", "WenQuanYi Micro Hei", cursive;
+  font-weight: 400;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
