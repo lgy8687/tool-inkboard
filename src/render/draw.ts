@@ -1,7 +1,8 @@
-import { PALETTE, resolvePaper, type PaperPreset } from "../core/palette.ts";
+import { PALETTE, resolvePaper } from "../core/palette.ts";
 import { isStrokeElement, penPhase } from "../core/pen.ts";
 import type { Camera, Project, VectorElement } from "../core/types.ts";
 import { cameraAt, subtitleAt } from "../core/timing.ts";
+import { drawFeltMarker } from "./marker.ts";
 
 export type FitMode = "letterbox" | "fill";
 
@@ -23,7 +24,6 @@ const BRUSH = '"Ma Shan Zheng", "KaiTi", "STKaiti", "Songti SC", "SimSun", "WenQ
 const SANS = '"WenQuanYi Micro Hei", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
 
 const pathCache = new Map<string, SVGPathElement>();
-const fiberCache = new Map<string, HTMLCanvasElement>();
 const imageCache = new Map<string, HTMLImageElement>();
 let measureCtx: CanvasRenderingContext2D | null = null;
 
@@ -90,55 +90,6 @@ function pathLength(d: string): number {
   }
 }
 
-/**
- * 低频纤维，不是逐像素噪点。墨水画在纹理上面，H.264 也不容易把纸纹压成麻点。
- */
-function paperTexture(preset: PaperPreset): HTMLCanvasElement {
-  const key = `${preset.id}:${preset.fiber}:${preset.density}:${preset.grain}`;
-  const cached = fiberCache.get(key);
-  if (cached) return cached;
-  const size = 320;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext("2d");
-  if (!context) return canvas;
-  context.lineCap = "round";
-  let seed = 2166136261;
-  for (const char of key) {
-    seed ^= char.codePointAt(0) ?? 0;
-    seed = Math.imul(seed, 16777619);
-  }
-  const rand = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const fibers = Math.round(52 * preset.density);
-  for (let index = 0; index < fibers; index += 1) {
-    const y = rand() * size;
-    const x = -24 + rand() * 36;
-    const length = 80 + rand() * 170;
-    const bend = (rand() - 0.5) * 16;
-    const alpha = (0.045 + rand() * 0.07) * preset.grain;
-    context.beginPath();
-    context.moveTo(x, y);
-    context.quadraticCurveTo(x + length * 0.5, y + bend, x + length, y + bend * 0.3);
-    context.strokeStyle = `rgba(${preset.fiber}, ${alpha.toFixed(3)})`;
-    context.lineWidth = 0.9 + rand() * 1.2;
-    context.stroke();
-  }
-  const specks = Math.round(14 * preset.density);
-  for (let index = 0; index < specks; index += 1) {
-    const alpha = (0.035 + rand() * 0.05) * preset.grain;
-    context.fillStyle = `rgba(${preset.fiber}, ${alpha.toFixed(3)})`;
-    context.beginPath();
-    context.ellipse(rand() * size, rand() * size, 0.7 + rand() * 1.5, 0.5 + rand() * 1.1, 0, 0, Math.PI * 2);
-    context.fill();
-  }
-  fiberCache.set(key, canvas);
-  return canvas;
-}
-
 export function frameRect(width: number, height: number, aspectW: number, aspectH: number): Rect {
   const target = aspectW / aspectH;
   const current = width / Math.max(1, height);
@@ -172,23 +123,6 @@ export function renderFrame(
   roundedClip(ctx, rect, options.fit === "letterbox" ? 18 : 0);
   ctx.fillStyle = paper.color;
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-  const pattern = ctx.createPattern(paperTexture(paper), "repeat");
-  if (pattern) {
-    ctx.fillStyle = pattern;
-    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-  }
-  const vignette = ctx.createRadialGradient(
-    rect.x + rect.w / 2,
-    rect.y + rect.h / 2,
-    rect.w * 0.2,
-    rect.x + rect.w / 2,
-    rect.y + rect.h / 2,
-    rect.w * 0.72,
-  );
-  vignette.addColorStop(0, "rgba(90, 60, 30, 0)");
-  vignette.addColorStop(1, paper.vignette);
-  ctx.fillStyle = vignette;
-  ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
 
   const camera = cameraAt(project, timeMs);
   ctx.save();
@@ -209,8 +143,7 @@ export function renderFrame(
   const pose = penPose(project, timeMs);
   if (pose) {
     const screen = worldToScreen(camera, rect, project.aspect.h / project.aspect.w, pose.x, pose.y);
-    const lift = pose.lift;
-    drawPen(ctx, screen.x - lift * 12, screen.y - lift * 28, pose.angle, pose.alpha, rect.w);
+    drawFeltMarker(ctx, screen.x, screen.y, pose.angle, pose.alpha, pose.lift, rect.w);
   }
   drawSubtitle(ctx, subtitleAt(project, timeMs), rect);
   ctx.restore();
@@ -236,6 +169,22 @@ export function screenToWorld(
     x: left + ((sx - rect.x) / rect.w) * camera.viewWidth,
     y: top + ((sy - rect.y) / rect.h) * viewHeight,
   };
+}
+
+export function elementScreenRect(
+  project: Project,
+  timeMs: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  element: VectorElement,
+  fit: FitMode,
+): Rect {
+  const rect = fit === "letterbox" ? frameRect(canvasWidth, canvasHeight, project.aspect.w, project.aspect.h) : { x: 0, y: 0, w: canvasWidth, h: canvasHeight };
+  const camera = cameraAt(project, timeMs);
+  const ratio = project.aspect.h / project.aspect.w;
+  const origin = worldToScreen(camera, rect, ratio, element.x, element.y);
+  const far = worldToScreen(camera, rect, ratio, element.x + element.width, element.y + element.height);
+  return { x: origin.x, y: origin.y, w: far.x - origin.x, h: far.y - origin.y };
 }
 
 export function hitTest(project: Project, beatId: string, world: { x: number; y: number }) {
@@ -411,40 +360,6 @@ function pointAndAngle(element: VectorElement, progress: number): { x: number; y
     distance -= length;
   }
   return null;
-}
-
-function drawPen(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, alpha: number, viewWidth: number): void {
-  if (alpha <= 0.02) return;
-  const scale = Math.max(1.35, viewWidth / 560);
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.scale(scale, scale);
-  ctx.globalAlpha = alpha;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(-58, 0);
-  ctx.lineTo(-12, 0);
-  ctx.strokeStyle = "#f7f1e4";
-  ctx.lineWidth = 16;
-  ctx.stroke();
-  ctx.strokeStyle = "#5c2c1a";
-  ctx.lineWidth = 9;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(2, 0);
-  ctx.lineTo(-14, -7);
-  ctx.lineTo(-14, 7);
-  ctx.closePath();
-  ctx.fillStyle = "#1c140f";
-  ctx.strokeStyle = "#f7f1e4";
-  ctx.lineWidth = 3;
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = "#e6d3a1";
-  ctx.fillRect(-22, -5.5, 4, 11);
-  ctx.restore();
 }
 
 function drawImported(ctx: CanvasRenderingContext2D, element: VectorElement, progress: number): void {

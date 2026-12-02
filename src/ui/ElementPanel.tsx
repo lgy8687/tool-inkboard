@@ -1,8 +1,6 @@
-import { memo, useMemo } from "react";
-import { assetsForPicker } from "../assets/library.ts";
+import { memo } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import type { Project, VectorElement } from "../core/types.ts";
 
@@ -11,7 +9,8 @@ interface ElementPanelProps {
   beatId: string | null;
   selectedElementId: string | null;
   onSelectElement: (elementId: string) => void;
-  onReplace: (elementId: string, assetId: string) => void;
+  onDelete: (elementId: string) => void;
+  onDuplicate: (elementId: string) => void;
   onResize: (elementId: string, width: number) => void;
   onRelayout: () => void;
   onInsertImage: () => void;
@@ -22,22 +21,14 @@ export const ElementPanel = memo(function ElementPanel({
   beatId,
   selectedElementId,
   onSelectElement,
-  onReplace,
+  onDelete,
+  onDuplicate,
   onResize,
   onRelayout,
   onInsertImage,
 }: ElementPanelProps) {
   const beat = project.beats.find((item) => item.id === beatId) ?? null;
   const shared = beat ? project.beats.filter((item) => item.cameraGroupId === beat.cameraGroupId).length > 1 : false;
-  const categories = useMemo(() => {
-    const groups = new Map<string, ReturnType<typeof assetsForPicker>>();
-    for (const asset of assetsForPicker()) {
-      const list = groups.get(asset.category) ?? [];
-      list.push(asset);
-      groups.set(asset.category, list);
-    }
-    return [...groups.entries()];
-  }, []);
 
   return (
     <aside className="flex h-80 min-h-0 flex-col border-t border-border bg-card lg:h-full lg:border-t-0 lg:border-l">
@@ -54,7 +45,7 @@ export const ElementPanel = memo(function ElementPanel({
           </div>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          字幕就是这一句原文。笔画跟笔走，引用图片飞入或淡入，不会被描出来。
+          字幕就是这一句原文。笔画由笔尖跟着描，引用图片飞入或淡入。选中后可以删除或复制；要换素材，先删除，再从左边的「素材」加上。
           {shared ? " 这一句和同段的其他句子共用镜头。" : ""}
         </p>
       </div>
@@ -70,9 +61,9 @@ export const ElementPanel = memo(function ElementPanel({
                   element={element}
                   index={index}
                   active={element.id === selectedElementId}
-                  categories={categories}
                   onSelect={() => onSelectElement(element.id)}
-                  onReplace={(assetId) => onReplace(element.id, assetId)}
+                  onDelete={() => onDelete(element.id)}
+                  onDuplicate={() => onDuplicate(element.id)}
                   onResize={(width) => onResize(element.id, width)}
                 />
               </li>
@@ -90,17 +81,17 @@ function ElementCard({
   element,
   index,
   active,
-  categories,
   onSelect,
-  onReplace,
+  onDelete,
+  onDuplicate,
   onResize,
 }: {
   element: VectorElement;
   index: number;
   active: boolean;
-  categories: Array<[string, ReturnType<typeof assetsForPicker>]>;
   onSelect: () => void;
-  onReplace: (assetId: string) => void;
+  onDelete: () => void;
+  onDuplicate: () => void;
   onResize: (width: number) => void;
 }) {
   return (
@@ -121,25 +112,14 @@ function ElementCard({
         </span>
       </button>
       <div className="mt-2 space-y-2">
-        <Select value={element.assetId} onValueChange={onReplace}>
-          <SelectTrigger aria-label={`替换${element.name}`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {element.kind === "image" ? <SelectItem value={element.assetId}>{element.name}</SelectItem> : null}
-            <SelectItem value="label">文字</SelectItem>
-            {categories.map(([category, assets]) => (
-              <SelectGroup key={category}>
-                <SelectLabel>{category}</SelectLabel>
-                {assets.map((asset) => (
-                  <SelectItem key={asset.id} value={asset.id}>
-                    {asset.name}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex gap-1.5">
+          <Button variant="outline" size="sm" className="flex-1" aria-label={`复制${element.name}`} onClick={onDuplicate}>
+            复制
+          </Button>
+          <Button variant="outline" size="sm" className="flex-1 text-primary" aria-label={`删除${element.name}`} onClick={onDelete}>
+            删除
+          </Button>
+        </div>
         <div className="flex items-center gap-2">
           <span className="w-8 text-[11px] text-muted-foreground">大小</span>
           <Slider

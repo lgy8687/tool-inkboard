@@ -1112,7 +1112,7 @@ const ORIGINAL_LIBRARY: LibraryAsset[] = [
   },
 ];
 
-/** 素材面板和替换列表都按这个顺序排。没写到的分类排在后面。 */
+/** 素材面板按这个顺序排。没写到的分类排在后面。 */
 export const CATEGORY_ORDER = [
   "人物与家庭",
   "表情",
