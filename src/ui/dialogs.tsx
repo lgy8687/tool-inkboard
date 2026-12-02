@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { fileBase } from "../core/project.ts";
-import type { LlmSettings, Project } from "../core/types.ts";
+import type { AnchorCue, LlmSettings, Project, RevealKind } from "../core/types.ts";
 import { FFMPEG_AAC_HINT, exportProjectMp4 } from "../render/exportMp4.ts";
 import { SAMPLE_SCRIPT } from "../core/sample.ts";
 import { LLM_PRESETS, downloadBlob, saveLlmSettings } from "./settings.ts";
@@ -55,7 +55,9 @@ function ScriptForm({
     <>
         <DialogHeader>
           <DialogTitle>导入文案</DialogTitle>
-          <DialogDescription>一句成一拍。生成之后，每拍的图形就定下来了，播放只负责把它们画出来。</DialogDescription>
+          <DialogDescription>
+            原文会原样保留。字幕按句切，连续的句子收成同一个镜头。不会改写台词，也不会在纸上自动写标题。
+          </DialogDescription>
         </DialogHeader>
         <Textarea value={text} onChange={(event) => setText(event.target.value)} aria-label="文案" />
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -66,7 +68,7 @@ function ScriptForm({
               disabled={!canUseModel}
               onChange={(event) => setUseModel(event.target.checked)}
             />
-            用已配置的模型挑选素材
+            用已配置的模型建议分镜
           </label>
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setText(SAMPLE_SCRIPT)}>
@@ -118,7 +120,7 @@ function ModelForm({
         <DialogHeader>
           <DialogTitle>模型</DialogTitle>
           <DialogDescription>
-            密钥只留在这台浏览器里。不填也能排版。LongCat 的短调用会关闭思考，避免返回空内容。
+            密钥只留在这台浏览器里。不填也会按原文分镜。模型只建议场景和挂在哪句原文上，不能改写台词。LongCat 的短调用会关闭思考。
           </DialogDescription>
         </DialogHeader>
         <div className="mb-3 flex gap-2">
@@ -301,5 +303,154 @@ export function ExportDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export interface ImageInsert {
+  src: string;
+  name: string;
+  phrase: string;
+  cue: AnchorCue;
+  reveal: Exclude<RevealKind, "draw">;
+  width: number;
+  height: number;
+}
+
+export function ImageDialog({
+  open,
+  onOpenChange,
+  sentence,
+  onInsert,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  sentence: string;
+  onInsert: (image: ImageInsert) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        {open ? (
+          <ImageForm key={sentence} sentence={sentence} onInsert={onInsert} onOpenChange={onOpenChange} />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ImageForm({
+  sentence,
+  onInsert,
+  onOpenChange,
+}: {
+  sentence: string;
+  onInsert: (image: ImageInsert) => void;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [phrase, setPhrase] = useState(sentence.length <= 12 ? sentence : "");
+  const [cue, setCue] = useState<AnchorCue>("after");
+  const [reveal, setReveal] = useState<Exclude<RevealKind, "draw">>("fly");
+  const [fileName, setFileName] = useState("");
+  const [src, setSrc] = useState("");
+  const [width, setWidth] = useState(0);
+  const [height, setHeight] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  function readFile(file: File) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = typeof reader.result === "string" ? reader.result : "";
+      const image = new Image();
+      image.onload = () => {
+        setSrc(data);
+        setWidth(image.naturalWidth);
+        setHeight(image.naturalHeight);
+        setFileName(file.name);
+        setError(null);
+      };
+      image.onerror = () => setError("这张图读不出来。");
+      image.src = data;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>插入图片</DialogTitle>
+        <DialogDescription>
+          图片挂在这一句的原文上，在这几个字之后进来。字幕不改。图片是引用，会飞入、淡入或推入，不会被笔画描出来。
+        </DialogDescription>
+      </DialogHeader>
+      <p className="rounded-md bg-secondary px-3 py-2 text-sm leading-relaxed">{sentence}</p>
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="image-phrase">原文里的这几个字</Label>
+          <Input
+            id="image-phrase"
+            value={phrase}
+            placeholder="例如 50% 或 那张图"
+            onChange={(event) => setPhrase(event.target.value)}
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label>出现时机</Label>
+            <Select value={cue} onValueChange={(value) => setCue(value as AnchorCue)}>
+              <SelectTrigger aria-label="出现时机">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="after">这几个字之后</SelectItem>
+                <SelectItem value="at">说到这几个字时</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>进来的方式</Label>
+            <Select value={reveal} onValueChange={(value) => setReveal(value as Exclude<RevealKind, "draw">)}>
+              <SelectTrigger aria-label="进来的方式">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="fly">飞入</SelectItem>
+                <SelectItem value="fade">淡入</SelectItem>
+                <SelectItem value="push">推入</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="image-file">图片文件</Label>
+          <Input
+            id="image-file"
+            type="file"
+            accept="image/*"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) readFile(file);
+            }}
+          />
+          {fileName ? <p className="text-xs text-muted-foreground">{fileName}</p> : null}
+        </div>
+        {error ? <p className="text-sm text-primary">{error}</p> : null}
+      </div>
+      <div className="mt-4 flex justify-end">
+        <Button
+          disabled={!src || !phrase.trim()}
+          onClick={() => {
+            const trimmed = phrase.trim();
+            if (!sentence.includes(trimmed)) {
+              setError("这一句里没有这几个字。");
+              return;
+            }
+            onInsert({ src, name: fileName || "引用图片", phrase: trimmed, cue, reveal, width, height });
+            onOpenChange(false);
+          }}
+        >
+          放到这一句
+        </Button>
+      </div>
+    </>
   );
 }

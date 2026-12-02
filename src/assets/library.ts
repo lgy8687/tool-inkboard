@@ -6,6 +6,7 @@ import type { ElementKind } from "../core/types.ts";
  * 许可：这些路径可随本仓库使用、修改。字形字体马善政毛笔楷书另循 SIL OFL。
  * 看过的自由图标集和没有导入的原因写在 ATTRIBUTION.md。
  * 以后要扩充素材库时，往 LIBRARY 加一项，并写上中文 keywords 即可。
+ * keywords 只给人看素材、给模型当 id 说明。流水线不会拿它们去原文里扫词。
  * stroke 省略时：箭头用项目的强调色，其余用墨色。
  */
 

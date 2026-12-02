@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { PALETTE } from "../core/palette.ts";
 import type { Project } from "../core/types.ts";
-import { hitTest, renderFrame, screenToWorld } from "../render/draw.ts";
+import { hitTest, preloadImages, renderFrame, screenToWorld } from "../render/draw.ts";
 
 interface StageProps {
   project: Project;
@@ -36,6 +36,16 @@ export function Stage({ project, playhead, playing, selectedBeatId, selectedElem
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void preloadImages(project).then(() => {
+      if (alive) setFontTick((value) => value + 1);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [project]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
