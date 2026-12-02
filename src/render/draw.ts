@@ -1,7 +1,9 @@
+import { panHandPose, scenePanAt } from "../core/panHand.ts";
 import { PALETTE, resolvePaper } from "../core/palette.ts";
 import { isStrokeElement, penPhase } from "../core/pen.ts";
 import type { Camera, Project, VectorElement } from "../core/types.ts";
 import { cameraAt, subtitleAt } from "../core/timing.ts";
+import { drawSlideHand } from "./hand.ts";
 import { drawFeltMarker } from "./marker.ts";
 
 export type FitMode = "letterbox" | "fill";
@@ -11,6 +13,8 @@ export interface RenderOptions {
   guides?: boolean;
   selectedBeatId?: string | null;
   selectedElementId?: string | null;
+  /** 编辑器拖动画布时叠上的镜头。不传就用这一时刻的计划镜头。导出不传。 */
+  camera?: Camera;
 }
 
 export interface Rect {
@@ -124,7 +128,12 @@ export function renderFrame(
   ctx.fillStyle = paper.color;
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
 
-  const camera = cameraAt(project, timeMs);
+  const plannedCamera = cameraAt(project, timeMs);
+  const camera = options.camera ?? plannedCamera;
+  const inspecting = options.camera
+    ? Math.hypot(options.camera.cx - plannedCamera.cx, options.camera.cy - plannedCamera.cy) > 1
+      || Math.abs(options.camera.viewWidth - plannedCamera.viewWidth) > 1
+    : false;
   ctx.save();
   applyCamera(ctx, camera, rect, project.aspect.h / project.aspect.w);
   for (const beat of project.beats) {
@@ -143,7 +152,11 @@ export function renderFrame(
   const pose = penPose(project, timeMs);
   if (pose) {
     const screen = worldToScreen(camera, rect, project.aspect.h / project.aspect.w, pose.x, pose.y);
-    drawFeltMarker(ctx, screen.x, screen.y, pose.angle, pose.alpha, pose.lift, rect.w);
+    drawFeltMarker(ctx, screen.x, screen.y, pose.alpha, pose.lift, rect.w);
+  }
+  if (!inspecting) {
+    const hand = panHandPose(scenePanAt(project, timeMs), rect);
+    if (hand) drawSlideHand(ctx, hand, rect.h);
   }
   drawSubtitle(ctx, subtitleAt(project, timeMs), rect);
   ctx.restore();
@@ -157,10 +170,11 @@ export function screenToWorld(
   sx: number,
   sy: number,
   fit: FitMode,
+  cameraOverride?: Camera,
 ): { x: number; y: number } | null {
   const rect = fit === "letterbox" ? frameRect(canvasWidth, canvasHeight, project.aspect.w, project.aspect.h) : { x: 0, y: 0, w: canvasWidth, h: canvasHeight };
   if (sx < rect.x || sy < rect.y || sx > rect.x + rect.w || sy > rect.y + rect.h) return null;
-  const camera = cameraAt(project, timeMs);
+  const camera = cameraOverride ?? cameraAt(project, timeMs);
   const ratio = project.aspect.h / project.aspect.w;
   const viewHeight = camera.viewWidth * ratio;
   const left = camera.cx - camera.viewWidth / 2;
@@ -178,9 +192,10 @@ export function elementScreenRect(
   canvasHeight: number,
   element: VectorElement,
   fit: FitMode,
+  cameraOverride?: Camera,
 ): Rect {
   const rect = fit === "letterbox" ? frameRect(canvasWidth, canvasHeight, project.aspect.w, project.aspect.h) : { x: 0, y: 0, w: canvasWidth, h: canvasHeight };
-  const camera = cameraAt(project, timeMs);
+  const camera = cameraOverride ?? cameraAt(project, timeMs);
   const ratio = project.aspect.h / project.aspect.w;
   const origin = worldToScreen(camera, rect, ratio, element.x, element.y);
   const far = worldToScreen(camera, rect, ratio, element.x + element.width, element.y + element.height);
@@ -293,13 +308,13 @@ function pointOnElement(element: VectorElement, progress: number): { x: number; 
   return null;
 }
 
-function penPose(project: Project, timeMs: number): { x: number; y: number; angle: number; alpha: number; lift: number } | null {
+function penPose(project: Project, timeMs: number): { x: number; y: number; alpha: number; lift: number } | null {
   const phase = penPhase(project, timeMs);
   if (phase.mode === "hidden") return null;
   if (phase.mode === "draw" || phase.mode === "lift") {
     const element = findElement(project, phase.elementId);
     if (!element || !isStrokeElement(element)) return null;
-    const point = pointAndAngle(element, phase.mode === "lift" ? 0.99 : Math.max(0.02, phase.progress));
+    const point = pointOnElement(element, phase.mode === "lift" ? 0.99 : Math.max(0.02, phase.progress));
     if (!point) return null;
     return {
       ...point,
@@ -310,13 +325,12 @@ function penPose(project: Project, timeMs: number): { x: number; y: number; angl
   const fromElement = findElement(project, phase.fromElementId);
   const toElement = findElement(project, phase.toElementId);
   if (!fromElement || !toElement || !isStrokeElement(fromElement) || !isStrokeElement(toElement)) return null;
-  const from = pointAndAngle(fromElement, 0.99);
-  const to = pointAndAngle(toElement, 0.02);
+  const from = pointOnElement(fromElement, 0.99);
+  const to = pointOnElement(toElement, 0.02);
   if (!from || !to) return null;
   return {
     x: from.x + (to.x - from.x) * phase.progress,
     y: from.y + (to.y - from.y) * phase.progress,
-    angle: lerpAngle(from.angle, to.angle, phase.progress),
     alpha: 1,
     lift: 0,
   };
@@ -326,38 +340,6 @@ function findElement(project: Project, elementId: string): VectorElement | null 
   for (const beat of project.beats) {
     const element = beat.elements.find((item) => item.id === elementId);
     if (element) return element;
-  }
-  return null;
-}
-
-function pointAndAngle(element: VectorElement, progress: number): { x: number; y: number; angle: number } | null {
-  if (element.kind === "text") {
-    const point = pointOnElement(element, progress);
-    return point ? { ...point, angle: -0.8 } : null;
-  }
-  const lengths = element.paths.map(pathLength);
-  const total = lengths.reduce((sum, length) => sum + length, 0) || 1;
-  let distance = total * Math.min(0.99, Math.max(0.01, progress));
-  for (let index = 0; index < element.paths.length; index += 1) {
-    const length = lengths[index] ?? 0;
-    const d = element.paths[index];
-    if (!d) continue;
-    if (distance <= length || index === element.paths.length - 1) {
-      try {
-        const path = svgPath(d);
-        const here = Math.max(0, Math.min(length, distance));
-        const ahead = Math.max(0, Math.min(length, here + 1.5));
-        const a = path.getPointAtLength(here);
-        const b = path.getPointAtLength(ahead);
-        const wa = localToWorld(element, a.x, a.y);
-        const wb = localToWorld(element, b.x, b.y);
-        const angle = Math.hypot(wb.x - wa.x, wb.y - wa.y) < 0.01 ? -0.8 : Math.atan2(wb.y - wa.y, wb.x - wa.x);
-        return { x: wa.x, y: wa.y, angle };
-      } catch {
-        return { x: element.x + element.width * 0.2, y: element.y + element.height * 0.8, angle: -0.8 };
-      }
-    }
-    distance -= length;
   }
   return null;
 }
@@ -405,13 +387,6 @@ function blitImage(
 function easeOut(value: number): number {
   const t = Math.min(1, Math.max(0, value));
   return 1 - (1 - t) ** 3;
-}
-
-function lerpAngle(from: number, to: number, progress: number): number {
-  let delta = to - from;
-  while (delta > Math.PI) delta -= Math.PI * 2;
-  while (delta < -Math.PI) delta += Math.PI * 2;
-  return from + delta * progress;
 }
 
 function localToWorld(element: VectorElement, x: number, y: number): { x: number; y: number } {

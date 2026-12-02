@@ -499,6 +499,8 @@ export function Editor() {
       <footer className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
         <span>{project ? (project.generatedBy === "llm" ? "模型分镜" : "本地分镜") : "准备中"}</span>
         <span>{llm.apiKey ? "模型密钥在本机" : "未配置密钥"}</span>
+        <span>拖动纸面</span>
+        <span>滚轮缩放</span>
         <span>空格播放</span>
         <span>Delete 删除</span>
         <span>Ctrl/⌘ C V 复制</span>

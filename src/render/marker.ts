@@ -1,29 +1,30 @@
 /**
- * 原创的黑色签字笔。笔尖落在路径当前点上，笔身保持写字的角度。
+ * 原创的黑色签字笔。笔尖落在路径当前点上，笔杆固定斜向右上，像右手握着在写。
+ * 不跟着笔画的切线转，也不立成从上到下。
  * 形状是本文件里画的，不是商业白板的笔刷、手型或照片。
  */
 
-/** 笔杆画在竖直向上的本地坐标里。正旋转把它拨到右上方，像握着在写。 */
-function markerTilt(pathAngle: number): number {
-  let angle = pathAngle;
-  while (angle > Math.PI) angle -= Math.PI * 2;
-  while (angle < -Math.PI) angle += Math.PI * 2;
-  const lean = Math.max(-0.16, Math.min(0.16, Math.sin(angle) * 0.12));
-  return 0.58 + lean;
+/**
+ * 笔杆画在竖直向上的本地坐标里。顺时针转到这个角度后，笔杆指向右上方。
+ * 约 57°，比竖着戳下去平，也还是写字而不是躺平。
+ */
+export const WRITING_TILT = 1;
+
+export function markerTilt(): number {
+  return WRITING_TILT;
 }
 
 export function drawFeltMarker(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  pathAngle: number,
   alpha: number,
   lift: number,
   viewWidth: number,
 ): void {
   if (alpha <= 0.02) return;
   const scale = Math.min(2.2, Math.max(0.95, viewWidth / 860));
-  const tilt = markerTilt(pathAngle);
+  const tilt = markerTilt();
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(tilt);
