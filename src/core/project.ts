@@ -1,4 +1,4 @@
-import { assetStroke, getAsset } from "../assets/library.ts";
+import { assetStroke, getAsset, type LibraryAsset } from "../assets/library.ts";
 import { elementSizeForAsset, placeIntoRemainingSpace, refitGroup, relayoutGroup } from "./layout.ts";
 import { paperPreset } from "./palette.ts";
 import { applyCameraNudges, applyTiming } from "./timing.ts";
@@ -111,6 +111,7 @@ export function pasteElement(project: Project, beatId: string, source: VectorEle
   const after = beat.elements.findIndex((item) => item.id === source.id);
   if (after >= 0) beat.elements.splice(after + 1, 0, copy);
   else beat.elements.push(copy);
+  if (next.manualBoard) arrangeManualBoard(next);
   return next;
 }
 
@@ -131,6 +132,7 @@ export function deleteElement(project: Project, beatId: string, elementId: strin
   const target = next.beats[beatIndex];
   if (!target) return project;
   target.elements = target.elements.filter((item) => item.id !== elementId);
+  if (next.manualBoard) arrangeManualBoard(next);
   return next;
 }
 
@@ -197,7 +199,12 @@ export function relayoutBeatGroup(project: Project, beatId: string): Project {
  */
 export function addStroke(project: Project, beatId: string, assetId: string, elementId?: string): Project {
   const asset = getAsset(assetId);
-  if (!asset || asset.kind === "text" || asset.paths.length === 0) return project;
+  if (!asset) return project;
+  return addLibraryStroke(project, beatId, asset, elementId);
+}
+
+export function addLibraryStroke(project: Project, beatId: string, asset: LibraryAsset, elementId?: string): Project {
+  if (asset.kind === "text" || asset.paths.length === 0) return project;
   const next = clone(project);
   const target = next.beats.find((item) => item.id === beatId);
   if (!target) return project;
@@ -215,6 +222,7 @@ export function addStroke(project: Project, beatId: string, assetId: string, ele
     height: size.height,
     rotation: 0,
     paths: [...asset.paths],
+    pathStyles: asset.pathStyles ? structuredClone(asset.pathStyles) : undefined,
     viewBox: asset.viewBox,
     stroke: assetStroke(asset, next.ink, next.accent),
     strokeWidth: asset.strokeWidth,
@@ -222,15 +230,17 @@ export function addStroke(project: Project, beatId: string, assetId: string, ele
     anchor,
     emphasis: target.elements.length === 0 ? "primary" : "secondary",
     drawStartMs: target.drawStartMs,
-    drawEndMs: Math.max(target.drawEndMs, target.drawStartMs + 1),
+    drawEndMs: next.manualBoard ? target.drawStartMs + (next.defaultDrawDurationMs ?? 2000) : Math.max(target.drawEndMs, target.drawStartMs + 1),
   };
   target.elements.push(element);
   const group = next.cameraGroups.find((item) => item.id === target.cameraGroupId);
   if (group) {
     placeIntoRemainingSpace(next.beats, group, element, next.aspect);
-    refitGroup(next.beats, group, next.aspect);
+    if (!next.manualBoard) refitGroup(next.beats, group, next.aspect);
   }
-  if (next.narration) {
+  if (next.manualBoard) {
+    arrangeManualBoard(next);
+  } else if (next.narration || next.cameraGroups.some((group) => group.audioRange)) {
     scheduleWithinBeat(target, element);
     applyCameraNudges(next.beats, next.cameraGroups);
   } else {
@@ -259,19 +269,19 @@ export function insertImage(
     name?: string;
     phrase: string;
     cue?: TextAnchor["cue"];
-    reveal?: "fade" | "fly" | "push";
+    reveal?: "fade" | "fly" | "push" | "wipe";
     width?: number;
     height?: number;
   },
 ): Project {
   const phrase = image.phrase.trim();
   const beat = project.beats.find((item) => item.id === beatId);
-  if (!phrase || !image.src || !beat || !beat.text.includes(phrase)) return project;
+  if (!image.src || !beat || (!project.manualBoard && (!phrase || !beat.text.includes(phrase)))) return project;
   const next = clone(project);
   const target = next.beats.find((item) => item.id === beatId);
   if (!target) return project;
-  const anchor = locateAnchor(next, target, phrase, image.cue === "at" ? "at" : "after");
-  if (!anchor) return project;
+  const anchor = next.manualBoard ? undefined : locateAnchor(next, target, phrase, image.cue === "at" ? "at" : "after") ?? undefined;
+  if (!anchor && !next.manualBoard) return project;
   const sourceWidth = image.width && image.width > 0 ? image.width : 16;
   const sourceHeight = image.height && image.height > 0 ? image.height : 9;
   const width = 420;
@@ -294,15 +304,21 @@ export function insertImage(
     anchor,
     emphasis: "primary",
     drawStartMs: 0,
-    drawEndMs: 0,
+    drawEndMs: next.manualBoard ? (next.defaultDrawDurationMs ?? 2000) : 0,
   };
   target.elements.push(element);
   const group = next.cameraGroups.find((item) => item.id === target.cameraGroupId);
   if (group) {
     placeIntoRemainingSpace(next.beats, group, element, next.aspect);
-    refitGroup(next.beats, group, next.aspect);
+    if (!next.manualBoard) refitGroup(next.beats, group, next.aspect);
   }
-  next.durationMs = applyTiming(next.beats, next.cameraGroups);
+  if (next.manualBoard) arrangeManualBoard(next);
+  else if (next.narration || next.cameraGroups.some((item) => item.audioRange)) {
+    const start = target.drawStartMs + Math.round((target.drawEndMs - target.drawStartMs) * 0.25);
+    element.drawStartMs = start;
+    element.drawEndMs = Math.max(start + 1, Math.min(target.drawEndMs, start + 800));
+    applyCameraNudges(next.beats, next.cameraGroups);
+  } else next.durationMs = applyTiming(next.beats, next.cameraGroups);
   return next;
 }
 
@@ -335,4 +351,100 @@ export function fileBase(title: string): string {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+/** 自由白板按列表顺序播放，每个元素保留自己设置的绘制时长。 */
+export function arrangeManualBoard(project: Project): void {
+  const beat = project.beats[0];
+  if (!beat) return;
+  let time = 420;
+  for (const element of beat.elements) {
+    const duration = Math.max(200, element.drawEndMs - element.drawStartMs);
+    const transition = element.camera ? Math.max(0, element.cameraTransitionMs ?? 300) : 0;
+    element.drawStartMs = time + transition;
+    element.drawEndMs = element.drawStartMs + duration;
+    time = element.drawEndMs + Math.max(0, element.pauseAfterMs ?? 300);
+  }
+  beat.cameraStartMs = 0;
+  beat.drawStartMs = 420;
+  beat.drawEndMs = Math.max(1420, time);
+  beat.pauseMs = 500;
+  project.durationMs = Math.max(beat.drawEndMs + beat.pauseMs + 640, project.narration?.durationMs ?? 0);
+}
+
+export function createManualBoard(): Project {
+  return {
+    version: PROJECT_VERSION, id: crypto.randomUUID(), title: "未命名白板", script: "",
+    aspect: { w: 16, h: 9 }, fps: 30, paper: "#fffefa", paperId: "custom",
+    ink: "#242424", accent: "#b54439", manualBoard: true, defaultDrawDurationMs: 2000,
+    beats: [{ id: "board", index: 0, text: "", cameraGroupId: "board-camera", cameraStartMs: 0,
+      drawStartMs: 420, drawEndMs: 1420, pauseMs: 500, elements: [] }],
+    cameraGroups: [{ id: "board-camera", beatIds: ["board"], camera: { cx: 600, cy: 337.5, viewWidth: 1200 } }],
+    durationMs: 2560, generatedBy: "mock", warnings: [],
+  };
+}
+
+export function updateManualTimeline(project: Project, elementId: string, change: { duration?: number; move?: number; pause?: number; transition?: number }): Project {
+  if (!project.manualBoard) return project;
+  const next = clone(project);
+  const elements = next.beats[0]?.elements;
+  if (!elements) return project;
+  const index = elements.findIndex((element) => element.id === elementId);
+  if (index < 0) return project;
+  const element = elements[index]!;
+  if (change.duration !== undefined && Number.isFinite(change.duration)) {
+    element.drawEndMs = element.drawStartMs + Math.max(200, Math.min(60000, change.duration));
+  }
+  if (change.pause !== undefined && Number.isFinite(change.pause)) element.pauseAfterMs = Math.max(0, Math.min(60000, change.pause));
+  if (change.transition !== undefined && Number.isFinite(change.transition)) element.cameraTransitionMs = Math.max(0, Math.min(60000, change.transition));
+  if (change.move) {
+    const destination = Math.max(0, Math.min(elements.length - 1, index + change.move));
+    elements.splice(index, 1);
+    elements.splice(destination, 0, element);
+  }
+  arrangeManualBoard(next);
+  return next;
+}
+
+export function addBoardText(project: Project, text: string): Project {
+  if (!project.manualBoard || !text.trim()) return project;
+  const next = clone(project);
+  const beat = next.beats[0];
+  const camera = next.cameraGroups[0]?.camera;
+  if (!beat || !camera) return project;
+  beat.elements.push({
+    id: crypto.randomUUID(), assetId: "board-text", name: text, kind: "text",
+    x: camera.cx - 180, y: camera.cy - 35, width: 360, height: 70, rotation: 0,
+    paths: [], viewBox: 100, stroke: next.ink, strokeWidth: 3, text, reveal: "draw",
+    drawStartMs: 0, drawEndMs: next.defaultDrawDurationMs ?? 2000,
+  });
+  arrangeManualBoard(next);
+  return next;
+}
+
+export function editBoardElement(project: Project, beatId: string, elementId: string, updates: { rotation?: number; text?: string; stroke?: string }): Project {
+  const next = clone(project);
+  const found = findElement(next, beatId, elementId);
+  if (!found) return project;
+  const element = found.element;
+  if (updates.rotation !== undefined && Number.isFinite(updates.rotation)) element.rotation = updates.rotation;
+  if (updates.stroke && /^#[0-9a-f]{6}$/i.test(updates.stroke)) element.stroke = updates.stroke;
+  if (updates.text !== undefined && element.kind === "text" && updates.text.trim()) {
+    element.text = updates.text;
+    element.name = updates.text;
+  }
+  return next;
+}
+
+/** 将当前白板的素材统一到相同绘制时长，保留画面、顺序和停留设置。 */
+export function setUniformDrawDuration(project: Project, durationMs: number): Project {
+  if (!project.manualBoard || !Number.isFinite(durationMs)) return project;
+  const next = clone(project);
+  const duration = Math.max(200, Math.min(60000, durationMs));
+  next.defaultDrawDurationMs = duration;
+  for (const element of next.beats[0]?.elements ?? []) {
+    element.drawEndMs = element.drawStartMs + duration;
+  }
+  arrangeManualBoard(next);
+  return next;
 }

@@ -1,22 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
-import { getAsset } from "../assets/library.ts";
+import { parseLineSvg } from "../assets/online.ts";
+import { getAsset, type LibraryAsset } from "../assets/library.ts";
 import { runPipeline } from "../core/orchestrator.ts";
 import { PAPER_PRESETS, paperChoiceId } from "../core/palette.ts";
-import { addStroke, deleteElement, duplicateElement, fileBase, insertImage, isProject, moveElement, pasteElement, relayoutBeatGroup, resizeElement, setPaper } from "../core/project.ts";
-import { SAMPLE_SCRIPT, SAMPLE_TITLE } from "../core/sample.ts";
+import { setUniformDrawDuration, arrangeManualBoard, editBoardElement, addLibraryStroke, addBoardText, createManualBoard, updateManualTimeline, addStroke, deleteElement, duplicateElement, fileBase, insertImage, isProject, moveElement, pasteElement, relayoutBeatGroup, resizeElement, setPaper } from "../core/project.ts";
+import { SAMPLE_SCRIPT } from "../core/sample.ts";
 import { beatAt, formatTime } from "../core/timing.ts";
 import type { LlmSettings, Project, VectorElement } from "../core/types.ts";
 import { AssetLibrary } from "./AssetLibrary.tsx";
+import { estimateParagraphRanges, paragraphRange, setParagraphElementTiming, setParagraphRange } from "../core/paragraph.ts";
+import { ParagraphElement } from "./ParagraphElement.tsx";
+import { ParagraphPanel } from "./ParagraphPanel.tsx";
 import { BeatList } from "./BeatList.tsx";
 import { ElementPanel } from "./ElementPanel.tsx";
 import { ExportDialog, ImageDialog, ModelDialog, ScriptDialog } from "./dialogs.tsx";
 import { Stage } from "./Stage.tsx";
 import { downloadBlob, loadLlmSettings } from "./settings.ts";
 
-const PROJECT_KEY = "tool-inkboard-project-v1";
+const driverDemo = new URLSearchParams(location.search).get("demo") === "driver";
+const PROJECT_KEY = driverDemo ? "tool-inkboard-driver-demo-v1" : "tool-inkboard-workspace-v2";
 type PlayMode = "full" | "beat" | null;
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -37,8 +43,12 @@ function readSavedProject(): Project | null {
 }
 
 export function Editor() {
-  const [saved] = useState(readSavedProject);
-  const [project, setProject] = useState<Project | null>(saved);
+  const [saved] = useState(() => {
+    const existing = readSavedProject();
+    if (existing?.manualBoard && existing.defaultDrawDurationMs === undefined) return setUniformDrawDuration(existing, 2000);
+    return existing ?? (driverDemo ? null : createManualBoard());
+  });
+  const [project, setProjectState] = useState<Project | null>(saved);
   const [selectedBeatId, setSelectedBeatId] = useState<string | null>(saved?.beats[0]?.id ?? null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [playhead, setPlayhead] = useState(0);
@@ -47,17 +57,82 @@ export function Editor() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scriptOpen, setScriptOpen] = useState(false);
+  const [textOpen, setTextOpen] = useState(false);
+  const [textDraft, setTextDraft] = useState("");
   const [modelOpen, setModelOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [llm, setLlm] = useState<LlmSettings>(() => loadLlmSettings());
   const fileRef = useRef<HTMLInputElement>(null);
+  const audioFileRef = useRef<HTMLInputElement>(null);
+  const svgFileRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const playback = useRef({ origin: 0, end: 0, wall: 0 });
   const projectRef = useRef<Project | null>(project);
+  const undoRef = useRef<Project[]>([]);
+  const movingElementRef = useRef<string | null>(null);
+  const timelineDragRef = useRef<string | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const timelineFrameRef = useRef(0);
+  const timelineSpeedRef = useRef(0);
+
+  function stopTimelineScroll() {
+    timelineSpeedRef.current = 0;
+    cancelAnimationFrame(timelineFrameRef.current);
+    timelineFrameRef.current = 0;
+  }
+
+  function autoScrollTimeline(clientX: number) {
+    const scroller = timelineScrollRef.current;
+    if (!scroller) return;
+    const bounds = scroller.getBoundingClientRect();
+    const edge = Math.min(90, bounds.width / 3);
+    const left = Math.max(0, edge - (clientX - bounds.left));
+    const right = Math.max(0, edge - (bounds.right - clientX));
+    timelineSpeedRef.current = Math.max(-18, Math.min(18, (right - left) / edge * 18));
+    if (!timelineSpeedRef.current || timelineFrameRef.current) return;
+    const tick = () => {
+      if (!timelineSpeedRef.current || !timelineScrollRef.current || !timelineDragRef.current) {
+        timelineFrameRef.current = 0;
+        return;
+      }
+      timelineScrollRef.current.scrollLeft += timelineSpeedRef.current;
+      timelineFrameRef.current = requestAnimationFrame(tick);
+    };
+    timelineFrameRef.current = requestAnimationFrame(tick);
+  }
+
+  useEffect(() => () => cancelAnimationFrame(timelineFrameRef.current), []);
+  const redoRef = useRef<Project[]>([]);
+  const [historyCount, setHistoryCount] = useState({ undo: 0, redo: 0 });
+  const setProject = useCallback((update: Project | null | ((current: Project | null) => Project | null), record = true) => {
+    const previous = projectRef.current;
+    const next = typeof update === "function" ? update(previous) : update;
+    if (next === previous) return;
+    if (previous && record) {
+      undoRef.current.push(previous);
+      if (undoRef.current.length > 80) undoRef.current.shift();
+    }
+    redoRef.current = [];
+    projectRef.current = next;
+    setProjectState(next);
+    setHistoryCount({ undo: undoRef.current.length, redo: redoRef.current.length });
+  }, []);
+  const travelHistory = useCallback((direction: "undo" | "redo") => {
+    const from = direction === "undo" ? undoRef.current : redoRef.current;
+    const to = direction === "undo" ? redoRef.current : undoRef.current;
+    const next = from.pop();
+    if (!next) return;
+    if (projectRef.current) to.push(projectRef.current);
+    projectRef.current = next;
+    setProjectState(next);
+    setPlaying(null);
+    setSelectedElementId(null);
+    setHistoryCount({ undo: undoRef.current.length, redo: redoRef.current.length });
+  }, []);
   const clipboardRef = useRef<{ beatId: string; element: VectorElement } | null>(null);
-  const dialogsOpen = scriptOpen || modelOpen || exportOpen || imageOpen;
+  const dialogsOpen = scriptOpen || textOpen || modelOpen || exportOpen || imageOpen;
 
   useEffect(() => {
     if (!project) return;
@@ -81,13 +156,20 @@ export function Editor() {
   useEffect(() => {
     if (project) return;
     let cancel = false;
-    void runPipeline(SAMPLE_SCRIPT, { llm: null, title: SAMPLE_TITLE })
+    const initial = driverDemo
+      ? fetch(import.meta.env.BASE_URL + "demos/driver.json").then(async (response) => {
+          if (!response.ok) throw new Error("无法载入手绘样片");
+          const data: unknown = await response.json();
+          if (!isProject(data)) throw new Error("样片格式无效");
+          return data;
+        })
+      : Promise.resolve(createManualBoard());
+    void initial
       .then((next) => {
         if (cancel) return;
-        projectRef.current = next;
         setProject(next);
         setSelectedBeatId(next.beats[0]?.id ?? null);
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) begin(0, next.durationMs, "full");
+        if (driverDemo && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) begin(0, next.durationMs, "full");
       })
       .catch((reason: unknown) => {
         if (!cancel) setError(reason instanceof Error ? reason.message : "示例排版失败");
@@ -95,7 +177,7 @@ export function Editor() {
     return () => {
       cancel = true;
     };
-  }, [begin, project]);
+  }, [begin, project, setProject]);
 
   useEffect(() => {
     projectRef.current = project;
@@ -168,25 +250,22 @@ export function Editor() {
     setPlaying(null);
     setProject((current) => (current ? deleteElement(current, beatId, elementId) : current));
     setSelectedElementId((current) => (current === elementId ? null : current));
-  }, []);
+  }, [setProject]);
 
   const copyElement = useCallback((beatId: string, elementId: string) => {
     const source = projectRef.current?.beats.find((item) => item.id === beatId)?.elements.find((item) => item.id === elementId);
     if (source) clipboardRef.current = { beatId, element: structuredClone(source) };
     const newId = `el_${Math.random().toString(36).slice(2, 10)}`;
-    let pasted = false;
+    const current = projectRef.current;
+    if (!current) return;
+    const next = duplicateElement(current, beatId, elementId, newId);
+    if (next === current) return;
     setPlaying(null);
-    setProject((current) => {
-      if (!current) return current;
-      const next = duplicateElement(current, beatId, elementId, newId);
-      pasted = next !== current;
-      return next;
-    });
-    if (!pasted) return;
+    setProject(next);
     setSelectedBeatId(beatId);
     setSelectedElementId(newId);
     setPlayhead((current) => (source && current + 1 < source.drawStartMs ? source.drawEndMs : current));
-  }, []);
+  }, [setProject]);
 
   const pasteClipboard = useCallback(() => {
     const clip = clipboardRef.current;
@@ -201,7 +280,7 @@ export function Editor() {
     setSelectedElementId(newId);
     const beat = next.beats.find((item) => item.id === clip.beatId);
     if (beat) setPlayhead((current) => Math.max(current, beat.drawEndMs));
-  }, []);
+  }, [setProject]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -215,6 +294,11 @@ export function Editor() {
       if (event.repeat) return;
       const command = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+      if (command && !event.altKey && (key === "z" || key === "y")) {
+        event.preventDefault();
+        travelHistory(key === "y" || event.shiftKey ? "redo" : "undo");
+        return;
+      }
       if (command && !event.altKey && key === "c") {
         if ((window.getSelection()?.toString() ?? "").length > 0) return;
         if (!project || !selectedBeatId || !selectedElementId) return;
@@ -244,7 +328,7 @@ export function Editor() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [copyElement, dialogsOpen, pasteClipboard, playFull, playing, project, removeElement, selectedBeatId, selectedElementId]);
+  }, [copyElement, dialogsOpen, pasteClipboard, playFull, playing, project, removeElement, selectedBeatId, selectedElementId, travelHistory]);
 
   const selectBeat = useCallback(
     (beatId: string) => {
@@ -280,6 +364,7 @@ export function Editor() {
   }
 
   const selectedBeat = project?.beats.find((beat) => beat.id === selectedBeatId) ?? null;
+  const selectedGroup = project?.cameraGroups.find((group) => group.id === selectedBeat?.cameraGroupId) ?? null;
 
   function placeAsset(assetId: string) {
     if (!selectedBeatId) return;
@@ -287,7 +372,12 @@ export function Editor() {
     if (!asset || asset.paths.length === 0) return;
     setPlaying(null);
     const elementId = `el_${Math.random().toString(36).slice(2, 10)}`;
-    setProject((current) => (current ? addStroke(current, selectedBeatId, assetId, elementId) : current));
+    setProject((current) => {
+      if (!current) return current;
+      const next = addStroke(current, selectedBeatId, assetId, elementId);
+      if (next.manualBoard) setPlayhead(next.durationMs);
+      return next;
+    });
     setSelectedElementId(elementId);
   }
 
@@ -299,6 +389,77 @@ export function Editor() {
           <div className="text-[11px] tracking-wide text-muted-foreground">tool-inkboard</div>
         </div>
         <div className="hidden min-w-0 flex-1 truncate text-sm sm:block">{project?.title ?? "正在准备示例"}</div>
+        <Button variant="ghost" size="sm" disabled={!historyCount.undo} onClick={() => travelHistory("undo")}>撤销</Button>
+        <Button variant="ghost" size="sm" disabled={!historyCount.redo} onClick={() => travelHistory("redo")}>重做</Button>
+        <Button variant="outline" size="sm" onClick={() => {
+          const next = createManualBoard();
+          setPlaying(null);
+          setProject(next);
+          setSelectedBeatId(next.beats[0]?.id ?? null);
+          setSelectedElementId(null);
+          setPlayhead(next.durationMs);
+        }}>新建白板</Button>
+        {project?.manualBoard ? <Button variant="outline" size="sm" onClick={() => { setTextDraft(""); setTextOpen(true); }}>添加文字</Button> : null}
+        {project?.manualBoard ? <>
+          <Button variant="outline" size="sm" onClick={() => svgFileRef.current?.click()}>导入线稿 SVG</Button>
+          <input ref={svgFileRef} type="file" accept=".svg,image/svg+xml" className="hidden" onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (!file) return;
+            void file.text().then((source) => {
+              try {
+                const asset = parseLineSvg(source, `user:${crypto.randomUUID()}`, file.name);
+                setProject((current) => {
+                  if (!current) return current;
+                  const next = addLibraryStroke(current, current.beats[0]!.id, asset);
+                  setPlayhead(next.durationMs);
+                  return next;
+                });
+              } catch (reason) {
+                setError(reason instanceof Error ? reason.message : "无法导入 SVG");
+              }
+            });
+          }} />
+        </> : null}
+        {project ? <>
+          <Button variant="outline" size="sm" onClick={() => audioFileRef.current?.click()}>导入口播</Button>
+          <input ref={audioFileRef} type="file" accept="audio/*" className="hidden" onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result !== "string") return;
+              const src = reader.result;
+              const audio = new Audio(src);
+              audio.onloadedmetadata = () => {
+                try {
+                  setProject((current) => {
+                    if (!current) return current;
+                    const next = structuredClone(current);
+                    next.narration = { src, durationMs: Math.ceil(audio.duration * 1000) };
+                    if (!next.manualBoard) return estimateParagraphRanges(next);
+                    next.durationMs = Math.max(next.durationMs, next.narration.durationMs);
+                    return next;
+                  });
+                  setError(null);
+                } catch (reason) {
+                  setError(reason instanceof Error ? reason.message : "口播导入失败。");
+                }
+              };
+              audio.onerror = () => setError("无法读取音频文件。");
+            };
+            reader.readAsDataURL(file);
+          }} />
+          {project.narration ? <Button variant="ghost" size="sm" onClick={() => setProject((current) => {
+            if (!current) return current;
+            const next = structuredClone(current);
+            delete next.narration;
+            if (next.manualBoard) arrangeManualBoard(next);
+            else next.durationMs = Math.max(...next.beats.map((beat) => beat.drawEndMs + beat.pauseMs), 0) + 640;
+            return next;
+          })}>移除口播</Button> : null}
+        </> : null}
         <Button variant="outline" size="sm" onClick={() => setScriptOpen(true)}>
           导入文案
         </Button>
@@ -347,7 +508,13 @@ export function Editor() {
       ) : null}
 
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[272px_minmax(0,1fr)_300px]">
-        {project ? (
+        {project?.manualBoard ? (
+          <aside className="border-r border-border bg-card p-3">
+            <h2 className="mb-3 text-sm font-medium">白板</h2>
+            <Button size="sm" variant={libraryOpen ? "default" : "outline"} onClick={() => setLibraryOpen((open) => !open)}>素材库</Button>
+            <p className="mt-3 text-xs text-muted-foreground">{project.beats[0]?.elements.length ?? 0} 个元素</p>
+          </aside>
+        ) : project ? (
           <BeatList
             project={project}
             selectedBeatId={selectedBeatId}
@@ -367,7 +534,10 @@ export function Editor() {
               playing={playing !== null}
               selectedBeatId={selectedBeatId}
               selectedElementId={selectedElementId}
-              onSelectElement={setSelectedElementId}
+              onSelectElement={(elementId, beatId) => {
+                if (beatId) setSelectedBeatId(beatId);
+                setSelectedElementId(elementId);
+              }}
               onDelete={() => {
                 if (!selectedBeatId || !selectedElementId) return;
                 removeElement(selectedBeatId, selectedElementId);
@@ -376,10 +546,23 @@ export function Editor() {
                 if (!selectedBeatId || !selectedElementId) return;
                 copyElement(selectedBeatId, selectedElementId);
               }}
-              onMove={(elementId, x, y, refit) => {
-                if (!selectedBeatId) return;
-                setProject((current) => (current ? moveElement(current, selectedBeatId, elementId, x, y, refit) : current));
+              onMove={(beatId, elementId, x, y, refit) => {
+                const firstMove = movingElementRef.current !== elementId;
+                if (!refit) movingElementRef.current = elementId;
+                setProject((current) => (current ? moveElement(current, beatId, elementId, x, y, current.manualBoard ? false : refit) : current), firstMove);
+                if (refit) movingElementRef.current = null;
               }}
+              onSetCamera={project.manualBoard ? (camera) => {
+                setProject((current) => {
+                  if (!current) return current;
+                  const next = structuredClone(current);
+                  const element = next.beats[0]?.elements.find((item) => item.id === selectedElementId);
+                  const group = next.cameraGroups[0];
+                  if (element) { element.camera = camera; arrangeManualBoard(next); }
+                  else if (group) { group.camera = camera; group.introCamera = undefined; group.widenAtMs = undefined; }
+                  return next;
+                });
+              } : undefined}
               onDropAsset={(assetId) => placeAsset(assetId)}
             />
           ) : (
@@ -388,14 +571,137 @@ export function Editor() {
           {project ? (
             <AssetLibrary
               open={libraryOpen}
-              beatLabel={selectedBeat?.text ?? ""}
+              beatLabel={project.manualBoard ? "白板" : selectedBeat?.text ?? ""}
               canAdd={Boolean(selectedBeat)}
               onClose={() => setLibraryOpen(false)}
               onAdd={(assetId) => placeAsset(assetId)}
+              onAddOnline={(asset: LibraryAsset) => {
+                if (!project || !selectedBeatId) return;
+                const id = crypto.randomUUID();
+                const next = addLibraryStroke(project, selectedBeatId, asset, id);
+                setProject(next);
+                setSelectedElementId(id);
+                setPlayhead(next.manualBoard ? next.durationMs : Math.max(playhead, next.beats.find((beat) => beat.id === selectedBeatId)?.drawEndMs ?? 0));
+              }}
               onInsertImage={() => setImageOpen(true)}
             />
           ) : null}
           </div>
+          {project && !project.manualBoard && selectedGroup ? <div className="shrink-0 border-t border-border bg-card px-3 py-2" aria-label="本段画面">
+            <div className="mb-1 text-xs font-medium">本段画面 · 按出现时间排列</div>
+            <div className="flex gap-2 overflow-x-auto">
+              {project.beats.filter((beat) => beat.cameraGroupId === selectedGroup.id)
+                .flatMap((beat) => beat.elements.map((element) => ({ beat, element })))
+                .sort((a, b) => a.element.drawStartMs - b.element.drawStartMs)
+                .map(({ beat, element }) => <ParagraphElement key={element.id} element={element} selected={selectedElementId === element.id}
+                  onSelect={() => { setPlaying(null); setSelectedBeatId(beat.id); setSelectedElementId(element.id); setPlayhead(Math.max(beat.drawEndMs, element.drawEndMs)); }}
+                  onTiming={(start, duration) => {
+                    try {
+                      setProject(setParagraphElementTiming(project, selectedGroup.id, element.id, start, duration));
+                      setError(null);
+                    } catch (reason) {
+                      setError(reason instanceof Error ? reason.message : "无法调整时间");
+                    }
+                  }}
+                />)}
+              {!project.beats.some((beat) => beat.cameraGroupId === selectedGroup.id && beat.elements.length) ? <span className="text-xs text-muted-foreground">本段暂无画面，可从素材库添加。</span> : null}
+            </div>
+          </div> : null}
+          {project && !project.manualBoard && selectedGroup ? <ParagraphPanel
+            project={project}
+            group={selectedGroup}
+            playhead={playhead}
+            playing={playing === "beat"}
+            onSeek={(time) => { setPlaying(null); setPlayhead(time); }}
+            onRange={(start, end) => {
+              try {
+                const next = setParagraphRange(project, selectedGroup.id, start, end);
+                setPlaying(null);
+                setProject(next);
+                setPlayhead(start);
+                setError(null);
+              } catch (reason) {
+                setError(reason instanceof Error ? reason.message : "区间设置失败。");
+              }
+            }}
+            onPreview={() => {
+              if (playing === "beat") { setPlaying(null); return; }
+              const range = paragraphRange(project, selectedGroup);
+              begin(range.start, range.end, "beat");
+            }}
+          /> : null}
+          {project?.manualBoard ? (
+            <div className="shrink-0 border-t border-border bg-card px-3 py-2" aria-label="元素时间线">
+              <div className="mb-1 flex items-center justify-between text-xs font-medium">
+                <span className="flex items-center gap-2">
+                  绘制顺序
+                  <label className="font-normal">统一绘制
+                    <input aria-label="统一绘制时长" className="mx-1 w-14 rounded border px-1 py-0.5" type="number" min="0.2" max="60" step="0.1" value={(project.defaultDrawDurationMs ?? 2000) / 1000} onChange={(event) => {
+                      const seconds = Number(event.target.value);
+                      if (seconds >= 0.2 && seconds <= 60) setProject(setUniformDrawDuration(project, seconds * 1000));
+                    }} />秒
+                  </label>
+                </span>
+                <span className="flex items-center gap-1">
+                  <button type="button" aria-label="时间线向左滚动" className="rounded border px-2 py-1" onClick={() => timelineScrollRef.current?.scrollBy({ left: -400, behavior: "smooth" })}>‹</button>
+                  <button type="button" aria-label="时间线向右滚动" className="rounded border px-2 py-1" onClick={() => timelineScrollRef.current?.scrollBy({ left: 400, behavior: "smooth" })}>›</button>
+                </span>
+              </div>
+              <div ref={timelineScrollRef} className="flex min-w-0 gap-2 overflow-x-auto pb-1"
+                onDragOver={(event) => { event.preventDefault(); if (timelineDragRef.current) autoScrollTimeline(event.clientX); }}
+                onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) stopTimelineScroll(); }}
+                onDrop={stopTimelineScroll}>
+                {project.beats[0]?.elements.map((element, index, elements) => (
+                  <div key={element.id} draggable
+                    onDragStart={(event) => {
+                      timelineDragRef.current = element.id;
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", element.id);
+                    }}
+                    onDragEnd={() => { timelineDragRef.current = null; stopTimelineScroll(); }}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const source = timelineDragRef.current;
+                      if (!source || source === element.id) return;
+                      const origin = elements.findIndex((item) => item.id === source);
+                      if (origin >= 0) setProject(updateManualTimeline(project, source, { move: index - origin }));
+                      timelineDragRef.current = null;
+                    }}
+                    className="flex w-48 shrink-0 cursor-grab flex-col gap-1 rounded border border-border p-2 text-xs">
+                    <button className="truncate text-left font-medium" onClick={() => {
+                      setPlaying(null);
+                      setSelectedBeatId(project.beats[0]!.id);
+                      setSelectedElementId(element.id);
+                      setPlayhead(project.durationMs);
+                    }}>{index + 1}. {element.name}</button>
+                    {element.camera ? <span className="text-muted-foreground">已设置镜头 <button className="underline" onClick={() => setProject((current) => {
+                      if (!current) return current;
+                      const next = structuredClone(current);
+                      const item = next.beats[0]?.elements.find((entry) => entry.id === element.id);
+                      if (item) { delete item.camera; arrangeManualBoard(next); }
+                      return next;
+                    })}>移除</button></span> : null}
+                    <div className="flex items-center gap-1">
+                      <button aria-label={`前移 ${element.name}`} disabled={index === 0} onClick={() => setProject(updateManualTimeline(project, element.id, { move: -1 }))}>◀</button>
+                      <button aria-label={`后移 ${element.name}`} disabled={index === elements.length - 1} onClick={() => setProject(updateManualTimeline(project, element.id, { move: 1 }))}>▶</button>
+                      <label className="ml-1">绘制 <input className="w-12 rounded border px-1" type="number" min="0.2" max="60" step="0.1" value={Number(((element.drawEndMs - element.drawStartMs) / 1000).toFixed(1))} onChange={(event) => {
+                        const duration = Number(event.target.value);
+                        if (duration > 0) setProject(updateManualTimeline(project, element.id, { duration: duration * 1000 }));
+                      }} /> 秒</label>
+                    </div>
+                    <label>停留 <input aria-label={`${element.name}停留时间`} className="w-12 rounded border px-1" type="number" min="0" max="60" step="0.1" value={(element.pauseAfterMs ?? 300) / 1000} onChange={(event) => {
+                      if (event.target.value !== "") setProject(updateManualTimeline(project, element.id, { pause: Number(event.target.value) * 1000 }));
+                    }} /> 秒</label>
+                    {element.camera ? <label>镜头移动 <input aria-label={`${element.name}镜头移动时间`} className="w-12 rounded border px-1" type="number" min="0" max="60" step="0.1" value={(element.cameraTransitionMs ?? 300) / 1000} onChange={(event) => {
+                      if (event.target.value !== "") setProject(updateManualTimeline(project, element.id, { transition: Number(event.target.value) * 1000 }));
+                    }} /> 秒</label> : null}
+                  </div>
+                ))}
+                {!project.beats[0]?.elements.length ? <span className="text-xs text-muted-foreground">从素材库或上方添加文字</span> : null}
+              </div>
+            </div>
+          ) : null}
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2">
             <Button
               size="sm"
@@ -450,6 +756,12 @@ export function Editor() {
                 </SelectContent>
               </Select>
             </div>
+            {project?.manualBoard ? <label className="text-xs">绘制工具
+              <select aria-label="绘制工具" className="ml-1 rounded border bg-background p-1" value={project.drawingTool ?? "pen"} onChange={(event) => {
+                const tool = event.target.value as "hand" | "pen" | "fountain" | "none";
+                setProject((current) => current ? { ...current, drawingTool: tool } : current);
+              }}><option value="pen">签字笔</option><option value="fountain">钢笔</option><option value="hand">握笔手</option><option value="none">无手无笔</option></select>
+            </label> : null}
             <input
               className="h-1.5 min-w-32 flex-1 accent-[#a33b32]"
               type="range"
@@ -484,6 +796,10 @@ export function Editor() {
               if (!selectedBeatId) return;
               setProject((current) => (current ? resizeElement(current, selectedBeatId, elementId, width) : current));
             }}
+            onEdit={(elementId, updates) => {
+              if (!selectedBeatId) return;
+              setProject((current) => current ? editBoardElement(current, selectedBeatId, elementId, updates) : current);
+            }}
             onRelayout={() => {
               if (!selectedBeatId) return;
               setProject((current) => (current ? relayoutBeatGroup(current, selectedBeatId) : current));
@@ -507,6 +823,27 @@ export function Editor() {
         <span className="truncate">{selectedBeat ? selectedBeat.text : "点左边一句，字幕就是原文"}</span>
       </footer>
 
+      <Dialog open={textOpen} onOpenChange={setTextOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>添加文字</DialogTitle>
+            <DialogDescription>输入要出现在白板上的文字。添加后可在画布移动，并在右侧修改大小、颜色和角度。</DialogDescription>
+          </DialogHeader>
+          <textarea autoFocus aria-label="输入文字" className="min-h-28 w-full rounded-md border border-input bg-background p-3 text-sm" value={textDraft} onChange={(event) => setTextDraft(event.target.value)} />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setTextOpen(false)}>取消</Button>
+            <Button disabled={!textDraft.trim()} onClick={() => {
+              if (!project || !textDraft.trim()) return;
+              const next = addBoardText(project, textDraft);
+              setProject(next);
+              setSelectedBeatId(next.beats[0]?.id ?? null);
+              setSelectedElementId(next.beats[0]?.elements.at(-1)?.id ?? null);
+              setPlayhead(next.durationMs);
+              setTextOpen(false);
+            }}>添加到画布</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <ScriptDialog
         open={scriptOpen}
         onOpenChange={setScriptOpen}
@@ -521,6 +858,7 @@ export function Editor() {
         open={imageOpen}
         onOpenChange={setImageOpen}
         sentence={selectedBeat?.text ?? ""}
+        manual={project?.manualBoard}
         onInsert={(image) => {
           if (!project || !selectedBeatId) return;
           const next = insertImage(project, selectedBeatId, image);
@@ -531,6 +869,7 @@ export function Editor() {
           const beat = next.beats.find((item) => item.id === selectedBeatId);
           const placed = [...(beat?.elements ?? [])].reverse().find((item) => item.kind === "image" && item.imageSrc === image.src);
           setProject(next);
+          if (next.manualBoard) setPlayhead(next.durationMs);
           if (placed) setSelectedElementId(placed.id);
           setError(null);
         }}

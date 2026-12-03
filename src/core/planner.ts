@@ -89,7 +89,7 @@ export function scenesFromModel(sentences: ScriptSentence[], payload: unknown): 
         const spec = visualFromModel(sentences, indexes, visual, visuals.length);
         if (!spec) continue;
         if (visuals.some((item) => item.assetId === spec.assetId)) continue;
-        if (visuals.length >= 2) continue;
+        if (visuals.length >= 8) continue;
         visuals.push(spec);
       }
     }
@@ -214,7 +214,15 @@ export async function planScript(
         Math.min(8000, 900 + sentences.length * 220),
       );
       const parsed = planFromModelOrLocal(sentences, parseModelJson(content));
-      scenes = parsed.scenes;
+      if (parsed.generatedBy === "llm") {
+        const visuals = parsed.scenes.flatMap((scene) => scene.visuals);
+        scenes = localScenes(sentences).map((scene) => ({
+          ...scene,
+          visuals: visuals.filter((visual) => scene.sentenceIndexes.includes(visual.sentenceIndex)).slice(0, 8),
+        }));
+      } else {
+        scenes = parsed.scenes;
+      }
       generatedBy = parsed.generatedBy;
       warnings.push(...parsed.warnings);
     } catch (error) {

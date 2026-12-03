@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CATEGORY_ORDER, assetMatchesQuery, assetsForPicker, type LibraryAsset } from "../assets/library.ts";
+import { loadOnlineIcon, searchOnlineIcons, type OnlineIcon } from "../assets/online.ts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -11,11 +12,15 @@ interface AssetLibraryProps {
   canAdd: boolean;
   onClose: () => void;
   onAdd: (assetId: string) => void;
+  onAddOnline: (asset: LibraryAsset) => void;
   onInsertImage: () => void;
 }
 
-export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onInsertImage }: AssetLibraryProps) {
+export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onAddOnline, onInsertImage }: AssetLibraryProps) {
   const [query, setQuery] = useState("");
+  const [online, setOnline] = useState(false);
+  const [onlineIcons, setOnlineIcons] = useState<OnlineIcon[]>([]);
+  const [onlineMessage, setOnlineMessage] = useState("");
   const [category, setCategory] = useState(ALL);
   const [width, setWidth] = useState(380);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -66,6 +71,35 @@ export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onInsert
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose, query]);
 
+  useEffect(() => {
+    if (!open || !online || !query.trim()) {
+      setOnlineIcons([]);
+      setOnlineMessage("");
+      return;
+    }
+    const controller = new AbortController();
+    setOnlineMessage("正在搜索…");
+    const timer = window.setTimeout(() => {
+      searchOnlineIcons(query, controller.signal).then((icons) => {
+        setOnlineIcons(icons);
+        setOnlineMessage(icons.length ? "" : "没有结果。可以尝试英文词或更简单的中文词。");
+      }).catch((error: unknown) => {
+        if (!controller.signal.aborted) setOnlineMessage(error instanceof Error ? error.message : "搜索失败");
+      });
+    }, 350);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [open, online, query]);
+
+  async function addOnline(icon: OnlineIcon) {
+    try {
+      setOnlineMessage("正在添加…");
+      onAddOnline(await loadOnlineIcon(icon));
+      setOnlineMessage("");
+    } catch (error) {
+      setOnlineMessage(error instanceof Error ? error.message : "添加失败");
+    }
+  }
+
   function resizeFrom(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
     const handle = event.currentTarget;
@@ -106,7 +140,7 @@ export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onInsert
           </Button>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          点缩略图就加到当前这句，面板不会关，可以连续加。也可以拖到右边的纸上。
+          点缩略图添加素材，也可以拖动本地素材到画布。
         </p>
         <Input
           ref={searchRef}
@@ -115,15 +149,19 @@ export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onInsert
           placeholder="搜索素材，例如钱包、出租车、合同"
           aria-label="搜索素材"
         />
+        <div className="flex gap-2">
+          <Button variant={!online ? "default" : "outline"} size="sm" onClick={() => setOnline(false)}>本地素材</Button>
+          <Button variant={online ? "default" : "outline"} size="sm" onClick={() => setOnline(true)}>在线线稿</Button>
+        </div>
         <div className="flex items-center justify-between gap-2">
           <Button variant="outline" size="sm" onClick={onInsertImage} disabled={!canAdd}>
             插入图片
           </Button>
-          <span className="text-[11px] text-muted-foreground">{visible.length} 个</span>
+          <span className="text-[11px] text-muted-foreground">{online ? onlineIcons.length : visible.length} 个</span>
         </div>
       </div>
       <div className="flex min-h-0 flex-1">
-        <nav className="w-[7.7rem] shrink-0 overflow-auto border-r border-border py-1" aria-label="素材分类">
+        {!online ? <nav className="w-[7.7rem] shrink-0 overflow-auto border-r border-border py-1" aria-label="素材分类">
           <CategoryButton active={category === ALL} count={assets.length} onClick={() => setCategory(ALL)}>
             全部
           </CategoryButton>
@@ -132,9 +170,22 @@ export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onInsert
               {item.id}
             </CategoryButton>
           ))}
-        </nav>
+        </nav> : null}
         <div ref={scrollerRef} className="min-w-0 flex-1 overflow-auto p-2">
-          {broadened ? (
+          {online ? (
+            <>
+              <p className="mb-2 text-xs text-muted-foreground">Lucide 线稿 · 网络搜索 · 添加后保存在项目中</p>
+              {onlineMessage ? <p className="py-2 text-xs text-muted-foreground">{onlineMessage}</p> : null}
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(5.4rem,1fr))] gap-1.5">
+                {onlineIcons.map((icon) => <li key={icon.id}><button type="button" disabled={!canAdd}
+                  onClick={() => void addOnline(icon)} title={icon.label}
+                  className="flex w-full flex-col items-center gap-1 rounded-md border border-transparent p-2 hover:border-border hover:bg-secondary/80 disabled:opacity-45">
+                  <img src={`https://api.iconify.design/${icon.id.replace(":", "/")}.svg`} alt="" className="h-12 w-12" />
+                  <span className="w-full truncate text-center text-[11px]">{icon.label}</span>
+                </button></li>)}
+              </ul>
+            </>
+          ) : <>{broadened ? (
             <p className="px-1 pb-2 text-[11px] leading-relaxed text-muted-foreground">这个分类里没有，下面是全库搜到的。</p>
           ) : null}
           {visible.length === 0 ? (
@@ -166,11 +217,11 @@ export function AssetLibrary({ open, beatLabel, canAdd, onClose, onAdd, onInsert
                 </li>
               ))}
             </ul>
-          )}
+          )}</>}
         </div>
       </div>
       <p className="truncate border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-        {canAdd ? `加到这一句：${beatLabel}` : "先在左边点一句，再加素材。"}
+        {canAdd ? `添加到：${beatLabel}` : "先在左边点一句，再加素材。"}
       </p>
       <div
         role="separator"

@@ -12,11 +12,12 @@ interface StageProps {
   playing: boolean;
   selectedBeatId: string | null;
   selectedElementId: string | null;
-  onSelectElement: (elementId: string | null) => void;
+  onSelectElement: (elementId: string | null, beatId?: string) => void;
   onDelete: () => void;
   onDuplicate: () => void;
-  onMove: (elementId: string, x: number, y: number, refit: boolean) => void;
+  onMove: (beatId: string, elementId: string, x: number, y: number, refit: boolean) => void;
   onDropAsset?: (assetId: string) => void;
+  onSetCamera?: (camera: Camera) => void;
 }
 
 interface Viewport {
@@ -54,12 +55,12 @@ function selectionToolbar(
 }
 
 type Gesture =
-  | { kind: "element"; elementId: string; offsetX: number; offsetY: number; x: number; y: number }
+  | { kind: "element"; beatId: string; elementId: string; offsetX: number; offsetY: number; x: number; y: number }
   | { kind: "paper"; lastX: number; lastY: number };
 
 type StageCursor = "grab" | "grabbing" | "default";
 
-export function Stage({ project, playhead, playing, selectedBeatId, selectedElementId, onSelectElement, onDelete, onDuplicate, onMove, onDropAsset }: StageProps) {
+export function Stage({ project, playhead, playing, selectedBeatId, selectedElementId, onSelectElement, onDelete, onDuplicate, onMove, onDropAsset, onSetCamera }: StageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gestureRef = useRef<Gesture | null>(null);
   const [fontTick, setFontTick] = useState(0);
@@ -80,7 +81,7 @@ export function Stage({ project, playhead, playing, selectedBeatId, selectedElem
 
   useEffect(() => {
     setInspect((current) => (current === null ? current : null));
-  }, [playhead, playing, selectedBeatId, project.id]);
+  }, [playhead, playing, project.id]);
 
   useEffect(() => {
     let alive = true;
@@ -210,22 +211,21 @@ function canvasPoint(event: { clientX: number; clientY: number }) {
             onSelectElement(null);
             return;
           }
-          if (selectedBeatId) {
-            const hit = hitTest(project, selectedBeatId, world);
-            if (hit) {
-              onSelectElement(hit.id);
-              gestureRef.current = {
-                kind: "element",
-                elementId: hit.id,
-                offsetX: world.x - hit.x,
-                offsetY: world.y - hit.y,
-                x: hit.x,
-                y: hit.y,
-              };
-              rememberCursor("default");
-              event.currentTarget.setPointerCapture(event.pointerId);
-              return;
-            }
+          const hit = hitTest(project, playhead, world);
+          if (hit) {
+            onSelectElement(hit.element.id, hit.beatId);
+            gestureRef.current = {
+              kind: "element",
+              beatId: hit.beatId,
+              elementId: hit.element.id,
+              offsetX: world.x - hit.element.x,
+              offsetY: world.y - hit.element.y,
+              x: hit.element.x,
+              y: hit.element.y,
+            };
+            rememberCursor("default");
+            event.currentTarget.setPointerCapture(event.pointerId);
+            return;
           }
           onSelectElement(null);
           gestureRef.current = { kind: "paper", lastX: point.x, lastY: point.y };
@@ -240,17 +240,16 @@ function canvasPoint(event: { clientX: number; clientY: number }) {
               return;
             }
             const world = pointerWorld(event);
-            const hit = world && selectedBeatId ? hitTest(project, selectedBeatId, world) : null;
+            const hit = world ? hitTest(project, playhead, world) : null;
             rememberCursor(hit ? "default" : "grab");
             return;
           }
           if (gesture.kind === "element") {
-            if (!selectedBeatId) return;
             const world = pointerWorld(event);
             if (!world) return;
             gesture.x = Math.round(world.x - gesture.offsetX);
             gesture.y = Math.round(world.y - gesture.offsetY);
-            onMove(gesture.elementId, gesture.x, gesture.y, false);
+            onMove(gesture.beatId, gesture.elementId, gesture.x, gesture.y, false);
             return;
           }
           const point = canvasPoint(event);
@@ -272,7 +271,7 @@ function canvasPoint(event: { clientX: number; clientY: number }) {
           gestureRef.current = null;
           rememberCursor(playing ? "default" : "grab");
           if (!gesture || gesture.kind !== "element") return;
-          onMove(gesture.elementId, gesture.x, gesture.y, true);
+          onMove(gesture.beatId, gesture.elementId, gesture.x, gesture.y, true);
         }}
         onPointerCancel={() => {
           gestureRef.current = null;
@@ -290,6 +289,11 @@ function canvasPoint(event: { clientX: number; clientY: number }) {
           onDropAsset(assetId);
         }}
       />
+      {onSetCamera && !playing ? (
+        <Button size="sm" variant="secondary" className="absolute right-3 top-3" onClick={() => onSetCamera(viewed)}>
+          {selectedElementId ? "为选中元素设置镜头" : "保存初始镜头"}
+        </Button>
+      ) : null}
       {toolbar ? (
         <div
           role="group"

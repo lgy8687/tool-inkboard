@@ -320,18 +320,20 @@ export function ImageDialog({
   open,
   onOpenChange,
   sentence,
+  manual = false,
   onInsert,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sentence: string;
+  manual?: boolean;
   onInsert: (image: ImageInsert) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         {open ? (
-          <ImageForm key={sentence} sentence={sentence} onInsert={onInsert} onOpenChange={onOpenChange} />
+          <ImageForm key={sentence} sentence={sentence} manual={manual} onInsert={onInsert} onOpenChange={onOpenChange} />
         ) : null}
       </DialogContent>
     </Dialog>
@@ -340,10 +342,12 @@ export function ImageDialog({
 
 function ImageForm({
   sentence,
+  manual,
   onInsert,
   onOpenChange,
 }: {
   sentence: string;
+  manual: boolean;
   onInsert: (image: ImageInsert) => void;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -379,12 +383,12 @@ function ImageForm({
       <DialogHeader>
         <DialogTitle>插入图片</DialogTitle>
         <DialogDescription>
-          图片挂在这一句的原文上，在这几个字之后进来。字幕不改。图片是引用，会飞入、淡入或推入，不会被笔画描出来。
+          {manual ? "选择图片和进入方式，再在画布上调整位置。" : "图片挂在这一句的原文上，在这几个字之后进来。"}
         </DialogDescription>
       </DialogHeader>
-      <p className="rounded-md bg-secondary px-3 py-2 text-sm leading-relaxed">{sentence}</p>
+      {!manual ? <p className="rounded-md bg-secondary px-3 py-2 text-sm leading-relaxed">{sentence}</p> : null}
       <div className="space-y-3">
-        <div className="space-y-1.5">
+        {!manual ? <div className="space-y-1.5">
           <Label htmlFor="image-phrase">原文里的这几个字</Label>
           <Input
             id="image-phrase"
@@ -392,9 +396,9 @@ function ImageForm({
             placeholder="例如 50% 或 那张图"
             onChange={(event) => setPhrase(event.target.value)}
           />
-        </div>
+        </div> : null}
         <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
+          {!manual ? <div className="space-y-1.5">
             <Label>出现时机</Label>
             <Select value={cue} onValueChange={(value) => setCue(value as AnchorCue)}>
               <SelectTrigger aria-label="出现时机">
@@ -405,7 +409,7 @@ function ImageForm({
                 <SelectItem value="at">说到这几个字时</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </div> : null}
           <div className="space-y-1.5">
             <Label>进来的方式</Label>
             <Select value={reveal} onValueChange={(value) => setReveal(value as Exclude<RevealKind, "draw">)}>
@@ -415,6 +419,7 @@ function ImageForm({
               <SelectContent>
                 <SelectItem value="fly">飞入</SelectItem>
                 <SelectItem value="fade">淡入</SelectItem>
+                <SelectItem value="wipe">从左向右显现（保留彩色）</SelectItem>
                 <SelectItem value="push">推入</SelectItem>
               </SelectContent>
             </Select>
@@ -437,10 +442,10 @@ function ImageForm({
       </div>
       <div className="mt-4 flex justify-end">
         <Button
-          disabled={!src || !phrase.trim()}
+          disabled={!src || (!manual && !phrase.trim())}
           onClick={() => {
             const trimmed = phrase.trim();
-            if (!sentence.includes(trimmed)) {
+            if (!manual && !sentence.includes(trimmed)) {
               setError("这一句里没有这几个字。");
               return;
             }
@@ -448,7 +453,7 @@ function ImageForm({
             onOpenChange(false);
           }}
         >
-          放到这一句
+          {manual ? "插入画布" : "放到这一句"}
         </Button>
       </div>
     </>

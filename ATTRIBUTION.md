@@ -10,6 +10,8 @@
 
 没有从 VideoScribe、Sparkol 或别的商业白板素材库里抓取、临摹图标。
 
+在线线稿搜索通过 Iconify API 获取 Lucide 图标，图标许可同下。
+
 ## Lucide 轮廓
 
 日常笔画来自 [Lucide](https://github.com/lucide-icons/lucide) 1.86.0（`lucide-static`）。许可是 ISC；下面 LICENSE 里点名的、源自 Feather 的那一部分是 MIT。两份许可都允许商用和修改。全文在 [vendor/lucide/LICENSE](vendor/lucide/LICENSE)。用到的源 SVG 在 `vendor/lucide/icons/`。
@@ -44,3 +46,7 @@
 - Sketchie 网站写着图标是 MIT，但没有找到带 LICENSE 的公开源文件，未采用。
 - doo-iconik 仓库里的 LICENSE 是空的，未采用。
 - Freepik、Storyset、Flaticon：没有 CC0、MIT、SIL OFL 这一类可以随意修改的许可。
+
+## 手绘样片
+
+`src/assets/writing-hand.webp` 是为本项目使用 OpenAI 图像生成工具生成的握笔手。样片中的数字、汽车和司机线稿为手工编排的路径，口播及引用图沿用仓库内的「跑车大喇叭」示例。

@@ -17,7 +17,7 @@ export interface Camera {
 export type ElementKind = "icon" | "text" | "shape" | "arrow" | "image";
 
 /** 笔画用 draw。引用图片用 fade / fly / push，不能当笔画描。 */
-export type RevealKind = "draw" | "fade" | "fly" | "push";
+export type RevealKind = "draw" | "fade" | "fly" | "push" | "wipe";
 
 export type AnchorCue = "at" | "after";
 
@@ -41,8 +41,12 @@ export interface VectorElement {
   width: number;
   height: number;
   rotation: number;
+  camera?: Camera;
+  pauseAfterMs?: number;
+  cameraTransitionMs?: number;
   /** viewBox 坐标系里的描边路径。文字和引用图片为空。 */
   paths: string[];
+  pathStyles?: Array<{ stroke?: string; fill?: string; strokeWidth?: number }>;
   viewBox: number;
   stroke: string;
   strokeWidth: number;
@@ -78,6 +82,7 @@ export interface Beat {
 export interface CameraGroup {
   id: string;
   beatIds: string[];
+  audioRange?: { startMs: number; endMs: number; source?: "estimate" | "manual" };
   /** 这一场景全部元素都放进去之后的镜头。 */
   camera: Camera;
   /** 场景后半还有元素进来时，先用稍紧的镜头，再轻轻拉开。不是新的一张幻灯片。 */
@@ -111,6 +116,9 @@ export interface Project {
   /** 一个镜头就是壁画上的一个场景。 */
   cameraGroups: CameraGroup[];
   durationMs: number;
+  drawingTool?: "hand" | "pen" | "fountain" | "none";
+  manualBoard?: boolean;
+  defaultDrawDurationMs?: number;
   generatedBy: "mock" | "llm";
   warnings: string[];
   /**

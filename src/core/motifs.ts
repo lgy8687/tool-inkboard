@@ -4,7 +4,7 @@ import type { AnchorCue } from "./types.ts";
 
 /**
  * 本地分镜用的「这一段在讲什么」。
- * 先按段落定场景，再最多挂两个笔画。短语必须是原文里的连续切片。
+ * 先按段落定场景，再挑选匹配的笔画。短语必须是原文里的连续切片。
  * 写在 SCENE_MOTIFS 里的短语优先，用来保住示例里已经对上的那几个。
  * 其余用素材的中文名和别名。太泛的词只给搜索，不自动画上去。
  * 对不上就这一镜不画，字幕照样走。不会为了用上某个图标去改句子。
@@ -48,6 +48,12 @@ export const SCENE_MOTIFS: ReadonlyArray<{ phrase: string; assetId: string; prio
   { phrase: "窗边", assetId: "window", priority: 70 },
   { phrase: "休息", assetId: "cup", priority: 50 },
   { phrase: "下一笔", assetId: "pen", priority: 70 },
+  { phrase: "走出家门", assetId: "lc-door-open", priority: 85 },
+  { phrase: "充电站", assetId: "lc-plug", priority: 85 },
+  { phrase: "特惠车", assetId: "lc-car-taxi-front", priority: 85 },
+  { phrase: "五星好评", assetId: "star", priority: 85 },
+  { phrase: "打赏", assetId: "lc-wallet", priority: 70 },
+  { phrase: "聊聊", assetId: "bubble", priority: 55 },
   { phrase: "出门跑车", assetId: "car", priority: 60 },
   { phrase: "买车", assetId: "car", priority: 75 },
   { phrase: "窟窿", assetId: "coin", priority: 70 },
@@ -122,7 +128,7 @@ interface Hit {
   priority: number;
 }
 
-/** 一个场景最多两个笔画。短语要落在原文上，而且彼此不重叠。 */
+/** 一个场景最多八个笔画。短语要落在原文上，而且彼此不重叠。 */
 export function visualsForScene(sentences: ScriptSentence[]): MotifVisual[] {
   const hits: Hit[] = [];
   for (const sentence of sentences) {
@@ -145,7 +151,7 @@ export function visualsForScene(sentences: ScriptSentence[]): MotifVisual[] {
   const chosen: Hit[] = [];
   const usedAssets = new Set<string>();
   for (const hit of hits) {
-    if (chosen.length >= 2) break;
+    if (chosen.length >= 8) break;
     if (usedAssets.has(hit.assetId)) continue;
     const overlaps = chosen.some((other) => hit.start < other.end && hit.end > other.start);
     if (overlaps) continue;

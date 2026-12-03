@@ -13,6 +13,7 @@ interface ElementPanelProps {
   onDuplicate: (elementId: string) => void;
   onResize: (elementId: string, width: number) => void;
   onRelayout: () => void;
+  onEdit: (elementId: string, updates: { rotation?: number; text?: string; stroke?: string }) => void;
   onInsertImage: () => void;
 }
 
@@ -25,6 +26,7 @@ export const ElementPanel = memo(function ElementPanel({
   onDuplicate,
   onResize,
   onRelayout,
+  onEdit,
   onInsertImage,
 }: ElementPanelProps) {
   const beat = project.beats.find((item) => item.id === beatId) ?? null;
@@ -34,7 +36,7 @@ export const ElementPanel = memo(function ElementPanel({
     <aside className="flex h-80 min-h-0 flex-col border-t border-border bg-card lg:h-full lg:border-t-0 lg:border-l">
       <div className="space-y-1 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-medium">这一句</h2>
+          <h2 className="text-sm font-medium">{project.manualBoard ? "画布元素" : "这一句"}</h2>
           <div className="flex gap-1">
             <Button variant="ghost" size="sm" onClick={onInsertImage} disabled={!beat}>
               插入图片
@@ -45,15 +47,15 @@ export const ElementPanel = memo(function ElementPanel({
           </div>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          字幕就是这一句原文。笔画由笔尖跟着描，引用图片飞入或淡入。选中后可以删除或复制；要换素材，先删除，再从左边的「素材」加上。
-          {shared ? " 这一句和同段的其他句子共用镜头。" : ""}
+          {project.manualBoard ? "选择元素后调整大小、颜色和角度。" : "字幕就是这一句原文。选中元素后可以调整、复制或删除。"}
+          {!project.manualBoard && shared ? " 这一句和同段的其他句子共用镜头。" : ""}
         </p>
       </div>
       {beat ? (
         <ScrollArea className="min-h-0 flex-1">
           <ul className="space-y-2 px-3 pb-4">
             {beat.elements.length === 0 ? (
-              <li className="px-1 text-sm leading-relaxed text-muted-foreground">这一句只出字幕。需要的话可以插入图片，挂在原文的某几个字上。</li>
+              <li className="px-1 text-sm leading-relaxed text-muted-foreground">{project.manualBoard ? "从素材库添加图形，或在上方添加文字。" : "这一句只出字幕，可以插入图片。"}</li>
             ) : null}
             {beat.elements.map((element, index) => (
               <li key={element.id}>
@@ -65,6 +67,7 @@ export const ElementPanel = memo(function ElementPanel({
                   onDelete={() => onDelete(element.id)}
                   onDuplicate={() => onDuplicate(element.id)}
                   onResize={(width) => onResize(element.id, width)}
+                  onEdit={(updates) => onEdit(element.id, updates)}
                 />
               </li>
             ))}
@@ -85,6 +88,7 @@ function ElementCard({
   onDelete,
   onDuplicate,
   onResize,
+  onEdit,
 }: {
   element: VectorElement;
   index: number;
@@ -93,6 +97,7 @@ function ElementCard({
   onDelete: () => void;
   onDuplicate: () => void;
   onResize: (width: number) => void;
+  onEdit: (updates: { rotation?: number; text?: string; stroke?: string }) => void;
 }) {
   return (
     <article className={`rounded-lg border p-2 ${active ? "border-primary bg-secondary/60" : "border-border"}`}>
@@ -112,6 +117,13 @@ function ElementCard({
         </span>
       </button>
       <div className="mt-2 space-y-2">
+        {element.kind === "text" ? <label className="flex items-center gap-2 text-xs">文字
+          <input className="min-w-0 flex-1 rounded border px-1 py-1" aria-label="文字内容" value={element.text ?? ""} onChange={(event) => onEdit({ text: event.target.value })} />
+        </label> : null}
+        <div className="flex gap-3 text-xs">
+          <label>旋转 <input aria-label={`${element.name}旋转角度`} className="w-14 rounded border px-1" type="number" value={Math.round(element.rotation * 180 / Math.PI)} onChange={(event) => onEdit({ rotation: Number(event.target.value) * Math.PI / 180 })} /> °</label>
+          {element.kind !== "image" ? <label>颜色 <input aria-label={`${element.name}颜色`} type="color" value={/^#[0-9a-f]{6}$/i.test(element.stroke) ? element.stroke : "#242424"} onChange={(event) => onEdit({ stroke: event.target.value })} /></label> : null}
+        </div>
         <div className="flex gap-1.5">
           <Button variant="outline" size="sm" className="flex-1" aria-label={`复制${element.name}`} onClick={onDuplicate}>
             复制

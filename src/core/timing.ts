@@ -177,6 +177,22 @@ export function cameraHeld(group: CameraGroup, timeMs: number): Camera {
 }
 
 export function cameraAt(project: Project, timeMs: number): Camera {
+  if (project.manualBoard) {
+    let previous = project.cameraGroups[0]?.camera ?? { cx: 600, cy: 337.5, viewWidth: 1200 };
+    const elements = [...(project.beats[0]?.elements ?? [])].sort((a, b) => a.drawStartMs - b.drawStartMs);
+    for (const element of elements) {
+      if (!element.camera) continue;
+      const end = element.drawStartMs;
+      const start = Math.max(0, end - (element.cameraTransitionMs ?? 300));
+      if (timeMs < start) return previous;
+      if (timeMs < end) {
+        const progress = easeInOut((timeMs - start) / Math.max(1, end - start));
+        return { cx: lerp(previous.cx, element.camera.cx, progress), cy: lerp(previous.cy, element.camera.cy, progress), viewWidth: lerp(previous.viewWidth, element.camera.viewWidth, progress) };
+      }
+      previous = element.camera;
+    }
+    return previous;
+  }
   const beats = project.beats;
   const first = beats[0];
   if (!first) return { cx: 0, cy: 0, viewWidth: 1280 };

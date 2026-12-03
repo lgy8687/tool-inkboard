@@ -21,6 +21,7 @@ export interface LibraryAsset {
   /** 这一笔的默认颜色。不写就跟墨色或箭头色走。 */
   stroke?: string;
   paths: string[];
+  pathStyles?: Array<{ stroke?: string; fill?: string; strokeWidth?: number }>;
 }
 
 function n(value: number): string {

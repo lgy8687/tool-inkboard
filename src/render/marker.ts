@@ -1,14 +1,13 @@
 /**
- * 原创的黑色签字笔。笔尖落在路径当前点上，笔杆固定斜向右上，像右手握着在写。
+ * 原创的黑色签字笔。笔尖落在路径当前点上，笔杆从笔尖向右下方倾斜，像右手握着在写。
  * 不跟着笔画的切线转，也不立成从上到下。
  * 形状是本文件里画的，不是商业白板的笔刷、手型或照片。
  */
 
 /**
- * 笔杆画在竖直向上的本地坐标里。顺时针转到这个角度后，笔杆指向右上方。
- * 约 57°，比竖着戳下去平，也还是写字而不是躺平。
+ * 笔杆画在竖直向上的本地坐标里。旋转后笔尖在左上，笔杆向右下方倾斜约 45°。
  */
-export const WRITING_TILT = 1;
+export const WRITING_TILT = Math.PI * 3 / 4;
 
 export function markerTilt(): number {
   return WRITING_TILT;
@@ -21,6 +20,7 @@ export function drawFeltMarker(
   alpha: number,
   lift: number,
   viewWidth: number,
+  style: "marker" | "fountain" = "marker",
 ): void {
   if (alpha <= 0.02) return;
   const scale = Math.min(2.2, Math.max(0.95, viewWidth / 860));
@@ -45,7 +45,22 @@ export function drawFeltMarker(
 
   drawCap(ctx);
   drawBarrel(ctx);
-  drawNib(ctx);
+  if (style === "fountain") {
+    ctx.fillStyle = "#c8ccd0";
+    ctx.beginPath();
+    ctx.moveTo(-5, -19);
+    ctx.lineTo(-4, -10);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(4, -10);
+    ctx.lineTo(5, -19);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "#565d64";
+    ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(0, -2); ctx.stroke();
+  } else {
+    drawNib(ctx);
+  }
   ctx.restore();
 }
 

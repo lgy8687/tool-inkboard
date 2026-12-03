@@ -97,6 +97,17 @@ export function layoutSceneElements(elements: VectorElement[], originX: number, 
   const ordered = compositionOrder(elements);
   const slots = SLOTS[Math.min(SLOTS.length, Math.max(1, ordered.length)) - 1] ?? SLOTS[0];
   ordered.forEach((element, index) => {
+    if (ordered.length > 4) {
+      const columns = 3;
+      const rows = Math.ceil(ordered.length / columns);
+      const slot = {
+        nx: (index % columns + 0.5) / columns,
+        ny: (Math.floor(index / columns) + 0.5) / rows,
+        scale: element.kind === "image" ? Math.min(0.46, 1.0 / rows) : Math.min(0.85, 2.2 / rows),
+      };
+      placeInSlot(element, slot, originX, originY);
+      return;
+    }
     const slot = slots?.[index] ?? {
       nx: 0.5 + ((index % 2 === 0 ? -1 : 1) * 0.18),
       ny: 0.3 + (index % 3) * 0.22,

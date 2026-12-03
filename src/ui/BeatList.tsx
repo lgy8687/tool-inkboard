@@ -36,10 +36,10 @@ export const BeatList = memo(function BeatList({ project, selectedBeatId, librar
           {project.cameraGroups.map((group, sceneIndex) => {
             const shared = group.beatIds.length > 1;
             return (
-              <section key={group.id} className="space-y-1">
+              <section key={group.id} className={`space-y-1 rounded-md ${group.beatIds.includes(selectedBeatId ?? "") ? "bg-secondary/30" : ""}`}>
                 <h3 className="px-1 text-[11px] tracking-wide text-muted-foreground">
-                  场景 {sceneIndex + 1}
-                  {shared ? " · 同一镜头" : ""}
+                  段落 {sceneIndex + 1}
+                  {shared ? " · 一组画面" : ""}
                 </h3>
                 <ol className="space-y-1">
                   {group.beatIds.map((beatId) => {

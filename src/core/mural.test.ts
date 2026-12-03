@@ -10,13 +10,12 @@ import { WRITING_TILT, markerTilt } from "../render/marker.ts";
 const RECT = { x: 0, y: 0, w: 1600, h: 900 };
 
 describe("笔的姿势", () => {
-  it("固定斜向右上，不跟着路径切线转", () => {
+  it("笔尖在左上，笔杆以 45 度向右下倾斜", () => {
     expect(markerTilt()).toBe(WRITING_TILT);
-    expect(WRITING_TILT).toBeGreaterThan(0.8);
-    expect(WRITING_TILT).toBeLessThan(1.25);
+    expect(WRITING_TILT).toBeCloseTo(Math.PI * 3 / 4);
     const upright = { x: Math.sin(WRITING_TILT), y: -Math.cos(WRITING_TILT) };
-    expect(upright.x).toBeGreaterThan(0.7);
-    expect(upright.y).toBeLessThan(-0.4);
+    expect(upright.x).toBeCloseTo(Math.SQRT1_2);
+    expect(upright.y).toBeCloseTo(Math.SQRT1_2);
   });
 });
 

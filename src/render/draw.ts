@@ -6,6 +6,9 @@ import { cameraAt, subtitleAt } from "../core/timing.ts";
 import { drawSlideHand } from "./hand.ts";
 import { drawFeltMarker } from "./marker.ts";
 
+import { strokePosition } from "./strokeTravel.ts";
+import handUrl from "../assets/writing-hand.webp";
+
 export type FitMode = "letterbox" | "fill";
 
 export interface RenderOptions {
@@ -30,9 +33,28 @@ const SANS = '"WenQuanYi Micro Hei", "PingFang SC", "Hiragino Sans GB", "Microso
 const pathCache = new Map<string, SVGPathElement>();
 const imageCache = new Map<string, HTMLImageElement>();
 let measureCtx: CanvasRenderingContext2D | null = null;
+let croppedHand: HTMLCanvasElement | null = null;
+
+function shortHand(image: HTMLImageElement): HTMLCanvasElement {
+  if (croppedHand) return croppedHand;
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const ctx = canvas.getContext("2d")!;
+  ctx.drawImage(image, 0, 0);
+  ctx.globalCompositeOperation = "destination-in";
+  const mask = ctx.createLinearGradient(canvas.width * 0.58, 0, canvas.width * 0.73, 0);
+  mask.addColorStop(0, "rgba(0,0,0,1)");
+  mask.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = mask;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  croppedHand = canvas;
+  return canvas;
+}
 
 export function preloadImages(project: Project): Promise<void> {
   const sources = new Set<string>();
+  if (project.drawingTool === "hand") sources.add(handUrl);
   for (const beat of project.beats) {
     for (const element of beat.elements) {
       if (element.imageSrc) sources.add(element.imageSrc);
@@ -51,8 +73,13 @@ function loadImage(src: string): Promise<void> {
   }
   if (image.complete && image.naturalWidth > 0) return Promise.resolve();
   return new Promise((resolve) => {
-    image.onload = () => resolve();
-    image.onerror = () => resolve();
+    const done = () => {
+      image.removeEventListener("load", done);
+      image.removeEventListener("error", done);
+      resolve();
+    };
+    image.addEventListener("load", done);
+    image.addEventListener("error", done);
   });
 }
 
@@ -140,7 +167,9 @@ export function renderFrame(
     for (const element of beat.elements) {
       const progress = elementProgress(element, timeMs);
       if (progress <= 0) continue;
-      drawElement(ctx, element, progress);
+      const ink = project.drawingTool === "hand" && progress < 1 && element.paths.length
+        ? strokePosition(element.paths, progress).ink : progress;
+      drawElement(ctx, element, ink);
     }
   }
   if (options.guides && options.selectedBeatId) {
@@ -150,11 +179,26 @@ export function renderFrame(
   ctx.restore();
 
   const pose = penPose(project, timeMs);
-  if (pose) {
+  if (pose && project.drawingTool !== "none") {
     const screen = worldToScreen(camera, rect, project.aspect.h / project.aspect.w, pose.x, pose.y);
-    drawFeltMarker(ctx, screen.x, screen.y, pose.alpha, pose.lift, rect.w);
+    const handImage = project.drawingTool === "hand" ? cachedImage(handUrl) : null;
+    if (handImage) {
+      const w = rect.w * 0.32;
+      const h = w * handImage.naturalHeight / handImage.naturalWidth;
+      ctx.save();
+      ctx.globalAlpha = pose.alpha;
+      // The nib touches the paper at (8, 723) in the 1536 × 1024 cutout.
+      ctx.translate(screen.x, screen.y - rect.h * 0.013 * pose.lift);
+      ctx.rotate(Math.PI / 4);
+      const left = -w * (8 / 1536);
+      const top = -h * (723 / 1024);
+      ctx.drawImage(shortHand(handImage), left, top, w, h);
+      ctx.restore();
+    } else {
+      drawFeltMarker(ctx, screen.x, screen.y, pose.alpha, pose.lift, rect.w, project.drawingTool === "fountain" ? "fountain" : "marker");
+    }
   }
-  if (!inspecting) {
+  if (!inspecting && project.drawingTool !== "hand") {
     const hand = panHandPose(scenePanAt(project, timeMs), rect);
     if (hand) drawSlideHand(ctx, hand, rect.h);
   }
@@ -202,14 +246,19 @@ export function elementScreenRect(
   return { x: origin.x, y: origin.y, w: far.x - origin.x, h: far.y - origin.y };
 }
 
-export function hitTest(project: Project, beatId: string, world: { x: number; y: number }) {
-  const beat = project.beats.find((item) => item.id === beatId);
-  if (!beat) return null;
-  for (let index = beat.elements.length - 1; index >= 0; index -= 1) {
-    const element = beat.elements[index];
-    if (!element) continue;
-    if (world.x >= element.x && world.x <= element.x + element.width && world.y >= element.y && world.y <= element.y + element.height) {
-      return element;
+export function hitTest(project: Project, timeMs: number, world: { x: number; y: number }) {
+  for (const beat of [...project.beats].reverse()) {
+    for (const element of [...beat.elements].reverse()) {
+      if (element.drawStartMs >= timeMs) continue;
+      const dx = world.x - element.x;
+      const dy = world.y - element.y;
+      const cos = Math.cos(element.rotation);
+      const sin = Math.sin(element.rotation);
+      const x = dx * cos + dy * sin;
+      const y = -dx * sin + dy * cos;
+      if (x >= 0 && x <= element.width && y >= 0 && y <= element.height) {
+        return { beatId: beat.id, element };
+      }
     }
   }
   return null;
@@ -247,12 +296,18 @@ function drawElement(ctx: CanvasRenderingContext2D, element: VectorElement, prog
     if (!d || remaining <= 0.5) break;
     try {
       const path = new Path2D(d);
-      if (remaining >= length - 0.5) {
-        ctx.setLineDash([]);
-        ctx.stroke(path);
-      } else {
-        ctx.setLineDash([remaining, length + 2]);
-        ctx.lineDashOffset = 0;
+      const style = element.pathStyles?.[index];
+      const complete = remaining >= length - 0.5;
+      if (complete && style?.fill && style.fill !== "none") {
+        ctx.fillStyle = style.fill === "currentColor" ? element.stroke : style.fill;
+        ctx.fill(path);
+      }
+      const stroke = style?.stroke === "none" ? style.fill : style?.stroke;
+      if (stroke !== "none") {
+        ctx.strokeStyle = !stroke || stroke === "currentColor" ? element.stroke : stroke;
+        ctx.lineWidth = style?.strokeWidth && style.strokeWidth > 0 ? style.strokeWidth : element.strokeWidth;
+        if (complete) ctx.setLineDash([]);
+        else { ctx.setLineDash([remaining, length + 2]); ctx.lineDashOffset = 0; }
         ctx.stroke(path);
       }
     } catch {
@@ -273,7 +328,9 @@ function drawText(ctx: CanvasRenderingContext2D, element: VectorElement, progres
   ctx.fillStyle = element.stroke;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
-  ctx.fillText(shown, element.x, element.y + element.height / 2);
+  ctx.translate(element.x, element.y);
+  ctx.rotate(element.rotation);
+  ctx.fillText(shown, 0, element.height / 2, element.width);
   ctx.restore();
 }
 
@@ -283,10 +340,10 @@ function pointOnElement(element: VectorElement, progress: number): { x: number; 
     const chars = Array.from(element.text ?? "");
     const count = Math.max(1, Math.ceil(chars.length * progress));
     const shown = chars.slice(0, count).join("");
-    return {
-      x: element.x + measureInk(`${fontSize}px ${BRUSH}`, shown),
-      y: element.y + element.height / 2,
-    };
+    const x = Math.min(element.width, measureInk(`${fontSize}px ${BRUSH}`, shown));
+    const cos = Math.cos(element.rotation);
+    const sin = Math.sin(element.rotation);
+    return { x: element.x + x * cos - element.height / 2 * sin, y: element.y + x * sin + element.height / 2 * cos };
   }
   const lengths = element.paths.map(pathLength);
   const total = lengths.reduce((sum, length) => sum + length, 0) || 1;
@@ -314,6 +371,17 @@ function penPose(project: Project, timeMs: number): { x: number; y: number; alph
   if (phase.mode === "draw" || phase.mode === "lift") {
     const element = findElement(project, phase.elementId);
     if (!element || !isStrokeElement(element)) return null;
+    if (project.drawingTool === "hand") {
+      if (!element.paths.length) {
+        const point = pointOnElement(element, phase.mode === "lift" ? 0.99 : phase.progress);
+        if (!point) return null;
+        return { ...point, alpha: phase.mode === "lift" ? 1 - phase.progress : 1, lift: phase.mode === "lift" ? phase.progress : 0 };
+      }
+      const sample = strokePosition(element.paths, phase.mode === "lift" ? 1 : phase.progress);
+      return { ...localToWorld(element, sample.x, sample.y),
+        alpha: phase.mode === "lift" ? 1 - phase.progress : 1,
+        lift: phase.mode === "lift" ? phase.progress : sample.lift };
+    }
     const point = pointOnElement(element, phase.mode === "lift" ? 0.99 : Math.max(0.02, phase.progress));
     if (!point) return null;
     return {
@@ -350,15 +418,23 @@ function drawImported(ctx: CanvasRenderingContext2D, element: VectorElement, pro
   const t = easeOut(Math.min(1, Math.max(0, progress)));
   const reveal = element.reveal === "fly" || element.reveal === "push" ? element.reveal : "fade";
   ctx.save();
-  if (reveal === "fly") {
+  ctx.translate(element.x, element.y);
+  ctx.rotate(element.rotation);
+  const local = { ...element, x: 0, y: 0 };
+  if (element.reveal === "wipe") {
+    ctx.beginPath();
+    ctx.rect(0, 0, element.width * Math.max(0, Math.min(1, progress)), element.height);
+    ctx.clip();
+    blitImage(ctx, image, local, 0, 0, 1);
+  } else if (reveal === "fly") {
     ctx.globalAlpha = Math.min(1, progress * 1.35);
-    blitImage(ctx, image, element, (1 - t) * -element.width * 0.62, (1 - t) * -element.height * 1.15, 1);
+    blitImage(ctx, image, local, (1 - t) * -element.width * 0.62, (1 - t) * -element.height * 1.15, 1);
   } else if (reveal === "push") {
     ctx.globalAlpha = Math.min(1, progress * 1.5);
-    blitImage(ctx, image, element, (1 - t) * element.width * 0.42, 0, 0.86 + 0.14 * t);
+    blitImage(ctx, image, local, (1 - t) * element.width * 0.42, 0, 0.86 + 0.14 * t);
   } else {
     ctx.globalAlpha = t;
-    blitImage(ctx, image, element, 0, 0, 1);
+    blitImage(ctx, image, local, 0, 0, 1);
   }
   ctx.restore();
 }
